@@ -4,12 +4,16 @@ enum LLMError: LocalizedError {
     case notConfigured(String)
     case http(Int, String)
     case badResponse
+    case refused
+    case unreachable(String)
 
     var errorDescription: String? {
         switch self {
         case .notConfigured(let what): "プロバイダの設定が足りません: \(what)"
         case .http(let code, let body): "APIエラー (HTTP \(code)): \(body.prefix(300))"
         case .badResponse: "APIの応答を読み取れませんでした。"
+        case .refused: "モデルが要約を断りました（安全フィルタ）。別のエンジンで試してください。"
+        case .unreachable(let name): "\(name) に接続できません（URL・APIキー・ネットワークを確認してください）"
         }
     }
 }
@@ -23,10 +27,81 @@ protocol LLMProvider {
 }
 
 enum Providers {
-    static func make(_ config: ProviderConfig) -> LLMProvider {
+    static func make(_ config: ProviderConfig, apiKey: String? = nil) -> LLMProvider {
+        let key = apiKey ?? Keychain.apiKey(for: config.id)
         switch config.kind {
-        case .openAICompatible: OpenAICompatibleProvider(config: config, apiKey: Keychain.apiKey(for: config.id))
+        case .anthropic:
+            return AnthropicProvider(config: config, apiKey: key)
+        case .openAI, .gemini, .openAICompatible, .ollama, .lmStudio:
+            return OpenAICompatibleProvider(config: config, apiKey: key)
         }
+    }
+
+    fileprivate static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 900
+        c.timeoutIntervalForResource = 1800
+        return URLSession(configuration: c)
+    }()
+
+    fileprivate static func endpoint(_ config: ProviderConfig, _ path: String) throws -> URL {
+        var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        guard !base.isEmpty, let url = URL(string: base + path) else { throw LLMError.notConfigured("ベースURL") }
+        return url
+    }
+}
+
+/// Anthropic Messages API (no official Swift SDK, so plain HTTP).
+struct AnthropicProvider: LLMProvider {
+    let config: ProviderConfig
+    let apiKey: String?
+
+    private func request(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url)
+        r.setValue(apiKey ?? "", forHTTPHeaderField: "x-api-key")
+        r.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        return r
+    }
+
+    func isAvailable() async -> Bool {
+        guard let apiKey, !apiKey.isEmpty, let url = try? Providers.endpoint(config, "/models") else { return false }
+        var r = request(url)
+        r.timeoutInterval = 5
+        guard let (_, response) = try? await Providers.session.data(for: r),
+              let http = response as? HTTPURLResponse
+        else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func complete(system: String, user: String) async throws -> String {
+        guard let apiKey, !apiKey.isEmpty else { throw LLMError.notConfigured("APIキー") }
+        guard !config.model.isEmpty else { throw LLMError.notConfigured("モデル名") }
+        var r = request(try Providers.endpoint(config, "/messages"))
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "content-type")
+        let body: [String: Any] = [
+            "model": config.model,
+            "max_tokens": 16_000,
+            "system": system,
+            "messages": [["role": "user", "content": user]],
+        ]
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await Providers.session.data(for: r)
+        guard let http = response as? HTTPURLResponse else { throw LLMError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMError.http(http.statusCode, String(decoding: data, as: UTF8.self))
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw LLMError.badResponse }
+        if json["stop_reason"] as? String == "refusal" {
+            throw LLMError.refused
+        }
+        let blocks = json["content"] as? [[String: Any]] ?? []
+        let text = blocks.filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LLMError.badResponse }
+        return text
     }
 }
 
@@ -35,20 +110,6 @@ struct OpenAICompatibleProvider: LLMProvider {
     let config: ProviderConfig
     let apiKey: String?
 
-    private static let session: URLSession = {
-        let c = URLSessionConfiguration.default
-        c.timeoutIntervalForRequest = 900
-        c.timeoutIntervalForResource = 1800
-        return URLSession(configuration: c)
-    }()
-
-    private func endpoint(_ path: String) throws -> URL {
-        var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        guard !base.isEmpty, let url = URL(string: base + path) else { throw LLMError.notConfigured("ベースURL") }
-        return url
-    }
-
     private func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url)
         if let apiKey, !apiKey.isEmpty { r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
@@ -56,10 +117,10 @@ struct OpenAICompatibleProvider: LLMProvider {
     }
 
     func isAvailable() async -> Bool {
-        guard let url = try? endpoint("/models") else { return false }
+        guard let url = try? Providers.endpoint(config, "/models") else { return false }
         var r = request(url)
         r.timeoutInterval = 5
-        guard let (_, response) = try? await Self.session.data(for: r),
+        guard let (_, response) = try? await Providers.session.data(for: r),
               let http = response as? HTTPURLResponse
         else { return false }
         return (200..<300).contains(http.statusCode)
@@ -67,7 +128,7 @@ struct OpenAICompatibleProvider: LLMProvider {
 
     func complete(system: String, user: String) async throws -> String {
         guard !config.model.isEmpty else { throw LLMError.notConfigured("モデル名") }
-        var r = request(try endpoint("/chat/completions"))
+        var r = request(try Providers.endpoint(config, "/chat/completions"))
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
@@ -76,11 +137,11 @@ struct OpenAICompatibleProvider: LLMProvider {
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],
             ],
-            "temperature": 0.2,
+            // No temperature: several hosted reasoning models reject non-default values.
             "stream": false,
         ]
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await Self.session.data(for: r)
+        let (data, response) = try await Providers.session.data(for: r)
         guard let http = response as? HTTPURLResponse else { throw LLMError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.http(http.statusCode, String(decoding: data, as: UTF8.self))

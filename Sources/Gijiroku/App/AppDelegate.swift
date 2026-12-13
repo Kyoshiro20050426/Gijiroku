@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = buildMenu()
+        state.start()
         showPanel()
         if state.settings.providers.isEmpty || state.settings.outputDirectory == nil {
             showSettings()
@@ -81,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = "設定"
             window.backgroundColor = .black
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(settings: state.settings))
+            window.contentView = NSHostingView(rootView: SettingsView(settings: state.settings, templates: state.templates))
             window.center()
             settingsWindow = window
         }
@@ -140,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 library: state.library,
                 recorder: state.recorder,
                 settings: state.settings,
+                templates: state.templates,
+                power: state.power,
                 openSettings: { [weak self] in self?.showSettings() }
             )
             let window = NSWindow(

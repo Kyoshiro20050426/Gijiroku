@@ -33,6 +33,9 @@ final class Recorder: ObservableObject {
 
     /// Called with the finished recording after `stop()`.
     var onFinished: ((RecordingItem) -> Void)?
+    /// Called once per deadline when the stop timer has 5 minutes or less left.
+    var onTimerWarning: ((Date) -> Void)?
+    private var warnedDeadline: Date?
 
     private let library: RecordingLibrary
     private let settings: AppSettings
@@ -95,6 +98,8 @@ final class Recorder: ObservableObject {
                     }
                     try await capture.start(writer: writer)
                     system = capture
+                case .file:
+                    break  // imported files are not recorded
                 }
             }
             writers = newWriters
@@ -179,8 +184,12 @@ final class Recorder: ObservableObject {
         guard state == .recording, let startedAt else { return }
         elapsed = Date().timeIntervalSince(startedAt)
         updateDockBadge()
-        if let deadline, Date() >= deadline {
+        guard let deadline else { return }
+        if Date() >= deadline {
             Task { await stop() }
+        } else if deadline.timeIntervalSinceNow <= 300, warnedDeadline != deadline {
+            warnedDeadline = deadline
+            onTimerWarning?(deadline)
         }
     }
 

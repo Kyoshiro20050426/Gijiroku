@@ -4,11 +4,52 @@ import Security
 /// One registered LLM endpoint. API keys are kept in the Keychain, never here.
 struct ProviderConfig: Codable, Identifiable, Hashable {
     enum Kind: String, Codable, CaseIterable, Identifiable {
-        case openAICompatible
+        case openAI, gemini, anthropic, openAICompatible, ollama, lmStudio
         var id: String { rawValue }
+
         var label: String {
             switch self {
-            case .openAICompatible: "OpenAI互換 (カスタム)"
+            case .openAI: "OpenAI"
+            case .gemini: "Gemini"
+            case .anthropic: "Anthropic (Claude)"
+            case .openAICompatible: "OpenAI互換（カスタム）"
+            case .ollama: "Ollama（ローカル）"
+            case .lmStudio: "LM Studio（ローカル）"
+            }
+        }
+
+        var defaultBaseURL: String {
+            switch self {
+            case .openAI: "https://api.openai.com/v1"
+            case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
+            case .anthropic: "https://api.anthropic.com/v1"
+            case .openAICompatible: ""
+            case .ollama: "http://localhost:11434/v1"
+            case .lmStudio: "http://localhost:1234/v1"
+            }
+        }
+
+        var modelPlaceholder: String {
+            switch self {
+            case .openAI: "例: gpt-4.1-mini"
+            case .gemini: "例: gemini-2.5-flash"
+            case .anthropic: "例: claude-opus-5-5"
+            case .openAICompatible: "例: gpt-oss:120b"
+            case .ollama: "例: gemma4:12b"
+            case .lmStudio: "読み込んだモデルのID"
+            }
+        }
+
+        var isLocal: Bool { self == .ollama || self == .lmStudio }
+        var needsAPIKey: Bool { self == .openAI || self == .gemini || self == .anthropic }
+        /// Only the custom kind lets the user edit the URL by default.
+        var fixedURL: Bool { self == .openAI || self == .gemini || self == .anthropic }
+
+        var defaultMaxInputTokens: Int {
+            switch self {
+            case .openAI, .gemini, .anthropic: 120_000
+            case .openAICompatible: 32_000
+            case .ollama, .lmStudio: 16_000
             }
         }
     }
@@ -23,6 +64,23 @@ struct ProviderConfig: Codable, Identifiable, Hashable {
     var isLocal = false
     /// Input budget used to decide when to split the transcript.
     var maxInputTokens = 32_000
+
+    static func preset(_ kind: Kind) -> ProviderConfig {
+        var c = ProviderConfig()
+        c.kind = kind
+        c.name = kind.label.replacingOccurrences(of: "（ローカル）", with: "")
+            .replacingOccurrences(of: "（カスタム）", with: "")
+        c.baseURL = kind.defaultBaseURL
+        c.isLocal = kind.isLocal
+        c.maxInputTokens = kind.defaultMaxInputTokens
+        return c
+    }
+}
+
+/// What "推論エンジン" means for one summary: the priority list, or one provider.
+enum EngineChoice: Codable, Hashable {
+    case auto
+    case provider(UUID)
 }
 
 @MainActor
@@ -30,7 +88,12 @@ final class AppSettings: ObservableObject {
     private let defaults = UserDefaults.standard
 
     @Published var providers: [ProviderConfig] { didSet { saveProviders() } }
-    @Published var selectedProviderID: UUID? { didSet { defaults.set(selectedProviderID?.uuidString, forKey: "selectedProviderID") } }
+    /// Engine preselected on the inference page.
+    @Published var defaultEngine: EngineChoice {
+        didSet { defaults.set(try? JSONEncoder().encode(defaultEngine), forKey: "defaultEngine") }
+    }
+    /// Remove the speakers' sound from the mic track when both sources were recorded.
+    @Published var echoCancellation: Bool { didSet { defaults.set(echoCancellation, forKey: "echoCancellation") } }
     /// Root of the minutes output, e.g. an Obsidian vault. nil until chosen.
     @Published var outputDirectory: String? { didSet { defaults.set(outputDirectory, forKey: "outputDirectory") } }
     @Published var outputSubfolder: String { didSet { defaults.set(outputSubfolder, forKey: "outputSubfolder") } }
@@ -53,7 +116,9 @@ final class AppSettings: ObservableObject {
         } else {
             providers = []
         }
-        selectedProviderID = defaults.string(forKey: "selectedProviderID").flatMap(UUID.init(uuidString:))
+        defaultEngine = defaults.data(forKey: "defaultEngine")
+            .flatMap { try? JSONDecoder().decode(EngineChoice.self, from: $0) } ?? .auto
+        echoCancellation = defaults.object(forKey: "echoCancellation") as? Bool ?? true
         outputDirectory = defaults.string(forKey: "outputDirectory")
         outputSubfolder = defaults.string(forKey: "outputSubfolder") ?? "議事録"
         defaultLanguage = defaults.string(forKey: "defaultLanguage") ?? "ja"
@@ -62,8 +127,19 @@ final class AppSettings: ObservableObject {
         workerPath = defaults.string(forKey: "workerPath") ?? ""
     }
 
-    var selectedProvider: ProviderConfig? {
-        providers.first { $0.id == selectedProviderID } ?? providers.first
+    func provider(_ id: UUID) -> ProviderConfig? { providers.first { $0.id == id } }
+
+    /// Options for an engine picker: "自動" and every provider.
+    var engineOptions: [(value: EngineChoice, label: String)] {
+        [(.auto, "自動（優先順位どおり）")] + providers.map { (.provider($0.id), $0.isLocal ? "\($0.name)（ローカル）" : $0.name) }
+    }
+
+    /// The providers to try, in order, for a choice.
+    func chain(for choice: EngineChoice) -> [ProviderConfig] {
+        switch choice {
+        case .auto: providers
+        case .provider(let id): provider(id).map { [$0] } ?? []
+        }
     }
 
     var minutesFolder: URL? {

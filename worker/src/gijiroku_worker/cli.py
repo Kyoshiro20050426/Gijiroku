@@ -25,34 +25,53 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         return 2
 
     emit("progress", stage="loading", message="音声を読み込んでいます")
-    mixed = audio.mix([audio.load_mono_16k(p) for p in inputs])
+    tracks = [audio.load_mono_16k(p) for p in inputs]
+    gains = [audio.gain_for(t) for t in tracks]
+    # Transcribe tracks one by one when they hold different voices: Whisper keeps only one
+    # of two overlapping voices in a mix. That holds for a single track, for an echo-free
+    # mic + system pair, and after echo cancellation; otherwise the mic also carries the
+    # far side and separate passes would write it twice.
+    separate = len(tracks) == 1
+    if args.echo_cancel and len(tracks) == 2:
+        # inputs[0] is the microphone, inputs[1] the system audio that the speakers played.
+        emit("progress", stage="aec", message="スピーカーから回り込んだ音を除去しています")
+        from .aec import cancel_echo
+
+        tracks[0], delay = cancel_echo(tracks[0], tracks[1])
+        separate = True
+        if delay is None:
+            emit("progress", stage="aec", message="回り込みは見つかりませんでした（ヘッドホン使用など）")
+        else:
+            emit("progress", stage="aec", message="エコー除去が完了しました", delay_ms=round(delay / 16, 1))
+    mixed = audio.mix(tracks, gains)
+    if args.mixed_output:
+        import soundfile as sf
+
+        sf.write(args.mixed_output, mixed, audio.SAMPLE_RATE, subtype="PCM_16")
     duration = len(mixed) / audio.SAMPLE_RATE
     if duration < 0.5:
         emit("error", message="audio is empty")
         return 3
 
     emit("progress", stage="model", message="モデルを準備しています", model=args.model)
-    import mlx_whisper
+    from .transcribe import transcribe_track
 
     language = None if args.language == "auto" else args.language
-    emit("progress", stage="transcribing", message="文字起こし中", duration=duration)
+    passes = [t * g for t, g in zip(tracks, gains)] if separate else [mixed]
     started = time.monotonic()
-    result = mlx_whisper.transcribe(
-        mixed,
-        path_or_hf_repo=args.model,
-        language=language,
-        verbose=None,
-        condition_on_previous_text=False,
-    )
+    segments: list[dict] = []
+    detected = language
+    for i, track in enumerate(passes):
+        label = "文字起こし中" + (f" ({i + 1}/{len(passes)})" if len(passes) > 1 else "")
+        emit("progress", stage="transcribing", message=label, duration=duration)
+        found, lang = transcribe_track(track, model=args.model, language=language)
+        segments += found
+        detected = detected or lang
+    segments.sort(key=lambda s: s["start"])
     elapsed = time.monotonic() - started
 
-    segments = [
-        {"start": round(float(s["start"]), 2), "end": round(float(s["end"]), 2), "text": s["text"].strip()}
-        for s in result.get("segments", [])
-        if s.get("text", "").strip()
-    ]
     transcript = {
-        "language": result.get("language", language),
+        "language": detected,
         "duration": round(duration, 2),
         "model": args.model,
         "segments": segments,
@@ -74,6 +93,12 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--language", default="ja", help="language code, or 'auto'")
     t.add_argument("--model", default=DEFAULT_MODEL, help="Hugging Face repo of an MLX Whisper model")
     t.add_argument("--output", required=True, help="path of the transcript JSON")
+    t.add_argument(
+        "--echo-cancel",
+        action="store_true",
+        help="with two inputs (mic, then system audio): remove the system audio's echo from the mic first",
+    )
+    t.add_argument("--mixed-output", help="also write the mixed audio (16 kHz WAV) here")
     t.set_defaults(func=cmd_transcribe)
     return parser
 
