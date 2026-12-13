@@ -1,6 +1,7 @@
 import Foundation
 
-/// The shape of the minutes. `auto` lets the model decide between meeting and lecture.
+/// The built-in templates, written to the templates folder on first launch.
+/// `auto` lets the model decide between meeting and lecture.
 enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
     case auto, meeting, lecture
     var id: String { rawValue }
@@ -13,7 +14,7 @@ enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    fileprivate var structure: String {
+    var structure: String {
         switch self {
         case .meeting:
             return Self.meetingStructure
@@ -72,7 +73,8 @@ struct Summarizer {
     let provider: LLMProvider
     var progress: (String) -> Void = { _ in }
 
-    func summarize(_ transcript: Transcript, template: MinutesTemplate, recordedAt: Date) async throws -> MinutesDraft {
+    /// `structure` is the body of a template file: the headings and how to fill them.
+    func summarize(_ transcript: Transcript, structure: String, recordedAt: Date) async throws -> MinutesDraft {
         let text = transcript.timestampedText
         // Japanese is roughly one token per character; keep half the budget for the prompt and the answer.
         let budget = max(2_000, provider.config.maxInputTokens / 2)
@@ -99,7 +101,7 @@ struct Summarizer {
         （ここから本文。Markdown。見出しは ## から）
 
         本文の構成:
-        \(template.structure)
+        \(structure)
         """
         let user = """
         録音日時: \(Fmt.isoMinuteFormatter.string(from: recordedAt))

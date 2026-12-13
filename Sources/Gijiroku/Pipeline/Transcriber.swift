@@ -43,7 +43,14 @@ struct Transcriber {
         }
     }
 
-    func transcribe(inputs: [URL], language: String, output: URL, progress: @escaping (String) -> Void) async throws {
+    /// With `echoCancel`, inputs must be [mic, system]: the system audio is removed from the mic first.
+    func transcribe(
+        inputs: [URL],
+        language: String,
+        output: URL,
+        echoCancel: Bool = false,
+        progress: @escaping (String) -> Void
+    ) async throws {
         guard let uv = locateUV() else { throw TranscriberError.uvNotFound }
         guard let worker = locateWorker() else { throw TranscriberError.workerNotFound }
         try AppPaths.ensure(AppPaths.workerEnvironment)
@@ -54,6 +61,7 @@ struct Transcriber {
         }
         args += ["gijiroku-worker", "transcribe", "--language", language, "--model", model, "--output", output.path]
         for input in inputs { args += ["--input", input.path] }
+        if echoCancel, inputs.count == 2 { args.append("--echo-cancel") }
 
         let process = Process()
         process.executableURL = uv

@@ -6,7 +6,10 @@ struct MainView: View {
     @ObservedObject var library: RecordingLibrary
     @ObservedObject var recorder: Recorder
     @ObservedObject var settings: AppSettings
+    @ObservedObject var templates: TemplateStore
+    @ObservedObject var power: PowerMonitor
     var openSettings: () -> Void
+    @State private var dropTargeted = false
 
     private var accent: Color { Palette.accent(recording: recorder.isRecording) }
 
@@ -17,7 +20,10 @@ struct MainView: View {
             Rectangle().fill(Palette.line).frame(width: 1)
             Group {
                 if let id = app.selectedID, let item = library.item(id) {
-                    RecordingDetail(app: app, settings: settings, item: item, activity: app.activity[id])
+                    RecordingDetail(
+                        app: app, settings: settings, templates: templates, power: power,
+                        item: item, activity: app.activity[id]
+                    )
                         .id(id)
                 } else {
                     VStack(spacing: 8) {
@@ -41,6 +47,9 @@ struct MainView: View {
             HStack {
                 Text("録音").font(.system(size: 13, weight: .semibold))
                 Spacer()
+                Button(action: chooseFiles) { Image(systemName: "plus") }
+                    .buttonStyle(SquareButtonStyle(compact: true))
+                    .help("音声・動画ファイルを追加")
                 Button(action: openSettings) { Image(systemName: "gearshape") }
                     .buttonStyle(SquareButtonStyle(compact: true))
                     .help("設定")
@@ -58,6 +67,25 @@ struct MainView: View {
             }
         }
         .background(Palette.background)
+        .overlay {
+            if dropTargeted {
+                Rectangle().stroke(accent, lineWidth: 2)
+                    .overlay(Text("ドロップして追加").font(.system(size: 13, weight: .semibold)))
+                    .background(Palette.background.opacity(0.7))
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            app.importFiles(urls)
+            return !urls.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = AudioImporter.contentTypes
+        panel.message = "文字起こしする音声・動画ファイルを選んでください"
+        if panel.runModal() == .OK { app.importFiles(panel.urls) }
     }
 }
 
@@ -117,11 +145,13 @@ struct StatusBadge: View {
 private struct RecordingDetail: View {
     @ObservedObject var app: AppState
     @ObservedObject var settings: AppSettings
+    @ObservedObject var templates: TemplateStore
+    @ObservedObject var power: PowerMonitor
     let item: RecordingItem
     let activity: String?
 
-    @State private var providerID: UUID?
-    @State private var template: MinutesTemplate = .auto
+    @State private var engine: EngineChoice = .auto
+    @State private var template = TemplateStore.autoName
     @State private var language = "ja"
     @State private var confirmDelete = false
 
@@ -154,8 +184,10 @@ private struct RecordingDetail: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear {
-            providerID = settings.selectedProvider?.id
+            engine = item.pendingSummary?.engine ?? settings.defaultEngine
+            template = item.pendingSummary?.template ?? TemplateStore.autoName
             language = item.language
+            templates.reload()
         }
     }
 
@@ -213,22 +245,46 @@ private struct RecordingDetail: View {
             }
             HStack(spacing: 8) {
                 Text("エンジン").font(.system(size: 12))
-                SquarePicker(
-                    options: settings.providers.map { p in (Optional(p.id), p.isLocal ? "\(p.name)（ローカル）" : p.name) },
-                    selection: $providerID,
-                    width: 260
-                )
+                SquarePicker(options: settings.engineOptions, selection: $engine, width: 240)
                 Text("構成").font(.system(size: 12)).padding(.leading, 8)
-                SquarePicker(options: MinutesTemplate.allCases.map { ($0, $0.label) }, selection: $template, width: 150)
+                SquarePicker(options: templates.names.map { ($0, $0) }, selection: $template, width: 150)
             }
-            Button {
-                app.summarize(item.id, providerID: providerID, template: template)
-            } label: {
-                Label(item.status == .done ? "もう一度推論する" : "推論開始", systemImage: "sparkles")
+            Text(engineHint)
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if item.status == .waitingPower {
+                HStack(spacing: 8) {
+                    Image(systemName: "powerplug")
+                    Text("電源待ち: 電源につなぐと自動で要約を始めます。").font(.system(size: 12))
+                }
+                HStack(spacing: 8) {
+                    Button("今すぐ実行（バッテリーで）") { app.forceRun(item.id) }
+                        .buttonStyle(SquareButtonStyle(filled: true))
+                    Button("待機を取り消す") { app.cancelWaiting(item.id) }
+                        .buttonStyle(SquareButtonStyle())
+                }
+            } else {
+                Button {
+                    app.summarize(item.id, engine: engine, template: template)
+                } label: {
+                    Label(item.status == .done ? "もう一度推論する" : "推論開始", systemImage: "sparkles")
+                }
+                .buttonStyle(SquareButtonStyle(filled: true))
+                .disabled(busy || !item.hasTranscript || settings.providers.isEmpty)
             }
-            .buttonStyle(SquareButtonStyle(filled: true))
-            .disabled(busy || !item.hasTranscript || settings.providers.isEmpty)
         }
+    }
+
+    private var engineHint: String {
+        let chain = settings.chain(for: engine)
+        let names = chain.map { $0.isLocal ? "\($0.name)（ローカル）" : $0.name }.joined(separator: " → ")
+        var hint = engine == .auto ? "順に試します: \(names)" : names
+        if !power.isOnAC, chain.contains(where: \.isLocal) {
+            hint += "\nバッテリー駆動中のため、ローカルのエンジンは電源につなぐまで待ちます。"
+        }
+        return hint
     }
 
     private var minutesControls: some View {

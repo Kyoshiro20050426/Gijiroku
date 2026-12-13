@@ -1,16 +1,37 @@
 import Foundation
 
 enum AudioSource: String, Codable, CaseIterable, Identifiable {
-    case microphone, system
+    case microphone, system, file
     var id: String { rawValue }
-    var label: String { self == .microphone ? "マイク" : "システム音声" }
-    var fileName: String { self == .microphone ? "mic.caf" : "system.caf" }
+
+    var label: String {
+        switch self {
+        case .microphone: "マイク"
+        case .system: "システム音声"
+        case .file: "ファイル"
+        }
+    }
+
+    var fileName: String {
+        switch self {
+        case .microphone: "mic.caf"
+        case .system: "system.caf"
+        case .file: "imported.caf"
+        }
+    }
+}
+
+/// A summary that waits for AC power (a local engine was chosen while on battery).
+struct PendingSummary: Codable, Hashable {
+    var engine: EngineChoice
+    var template: String
+    var queuedAt: Date
 }
 
 /// One recording and everything produced from it. Stored as `meta.json` in its own folder.
 struct RecordingItem: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
-        case recording, recorded, transcribing, transcribed, summarizing, done, failed
+        case recording, recorded, transcribing, transcribed, waitingPower, summarizing, done, failed
 
         var label: String {
             switch self {
@@ -18,6 +39,7 @@ struct RecordingItem: Codable, Identifiable, Hashable {
             case .recorded: "文字起こし待ち"
             case .transcribing: "文字起こし中"
             case .transcribed: "要約待ち"
+            case .waitingPower: "電源待ち"
             case .summarizing: "要約中"
             case .done: "完了"
             case .failed: "エラー"
@@ -35,6 +57,9 @@ struct RecordingItem: Codable, Identifiable, Hashable {
     var minutesPath: String?
     var engine: String?
     var errorMessage: String?
+    var pendingSummary: PendingSummary?
+    /// Original file name for imported audio.
+    var importedFrom: String?
 
     var folder: URL { AppPaths.recordings.appendingPathComponent(id, isDirectory: true) }
     var trackURLs: [URL] { sources.map { folder.appendingPathComponent($0.fileName) } }

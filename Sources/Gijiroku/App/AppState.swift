@@ -7,6 +7,9 @@ final class AppState: ObservableObject {
     let settings: AppSettings
     let library: RecordingLibrary
     let recorder: Recorder
+    let templates: TemplateStore
+    let power: PowerMonitor
+    let notifier: Notifier
 
     /// Latest progress message per recording id.
     @Published private(set) var activity: [String: String] = [:]
@@ -19,10 +22,63 @@ final class AppState: ObservableObject {
         settings = AppSettings()
         library = RecordingLibrary()
         recorder = Recorder(library: library, settings: settings)
+        templates = TemplateStore()
+        power = PowerMonitor()
+        notifier = Notifier()
         library.load()
+
         recorder.onFinished = { [weak self] item in
             self?.selectedID = item.id
             self?.enqueueTranscription(item.id)
+        }
+        recorder.onTimerWarning = { [weak self] deadline in
+            self?.notifier.timerWarning(stopAt: deadline)
+        }
+        notifier.onAction = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .extend10: recorder.extendTimer(minutes: 10)
+            case .stopNow: Task { await self.recorder.stop() }
+            }
+        }
+        power.onACConnected = { [weak self] in self?.resumeWaitingForPower() }
+    }
+
+    /// Called once the app has finished launching.
+    func start() {
+        notifier.setUp()
+        if power.isOnAC { resumeWaitingForPower() }
+    }
+
+    // MARK: Import
+
+    func importFiles(_ urls: [URL]) {
+        for url in urls where AudioImporter.isSupported(url) {
+            Task { await importFile(url) }
+        }
+    }
+
+    private func importFile(_ url: URL) async {
+        let now = Date()
+        var id = Fmt.idFormatter.string(from: now)
+        while library.item(id) != nil { id += "_" }
+        var item = RecordingItem(id: id, createdAt: now, sources: [.file], language: settings.defaultLanguage)
+        item.title = url.deletingPathExtension().lastPathComponent
+        item.importedFrom = url.lastPathComponent
+        item.status = .recorded
+        do {
+            try AppPaths.ensure(item.folder)
+            activity[id] = "ファイルを読み込んでいます"
+            library.upsert(item)
+            selectedID = id
+            item.duration = try await AudioImporter.convert(url, to: item.folder.appendingPathComponent(AudioSource.file.fileName))
+            library.upsert(item)
+            activity[id] = nil
+            enqueueTranscription(id)
+        } catch {
+            activity[id] = nil
+            library.update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
+            notifier.failed("ファイルを読み込めませんでした", "\(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
@@ -54,11 +110,14 @@ final class AppState: ObservableObject {
             workerPathOverride: settings.workerPath,
             model: settings.whisperModel
         )
+        let inputs = item.trackURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let echoCancel = settings.echoCancellation && item.sources == [.microphone, .system] && inputs.count == 2
         do {
             try await transcriber.transcribe(
-                inputs: item.trackURLs.filter { FileManager.default.fileExists(atPath: $0.path) },
+                inputs: inputs,
                 language: item.language,
-                output: item.transcriptURL
+                output: item.transcriptURL,
+                echoCancel: echoCancel
             ) { message in
                 Task { @MainActor in self.activity[id] = message }
             }
@@ -67,9 +126,11 @@ final class AppState: ObservableObject {
             }
             library.update(id) { $0.status = .transcribed }
             activity[id] = nil
+            if let done = library.item(id) { notifier.transcribed(done) }
         } catch {
             library.update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
             activity[id] = nil
+            notifier.failed("文字起こしに失敗しました", "\(item.displayTitle): \(error.localizedDescription)")
         }
     }
 
@@ -78,11 +139,15 @@ final class AppState: ObservableObject {
         return try? JSONDecoder().decode(Transcript.self, from: data)
     }
 
-    // MARK: Summary (started from the main window)
+    // MARK: Summary
 
-    func summarize(_ id: String, providerID: UUID?, template: MinutesTemplate) {
+    /// Summarise with the engines of `engine`, in order, falling back to the next on failure.
+    /// On battery, local engines are skipped; if nothing else worked and a local engine was
+    /// in the list, the job waits for AC power instead (unless `force`).
+    func summarize(_ id: String, engine: EngineChoice, template: String, force: Bool = false) {
         guard let item = library.item(id), let transcript = loadTranscript(item) else { return }
-        guard let config = settings.providers.first(where: { $0.id == providerID }) ?? settings.selectedProvider else {
+        let chain = settings.chain(for: engine)
+        guard !chain.isEmpty else {
             library.update(id) { $0.errorMessage = "推論エンジンが登録されていません。設定で追加してください。" }
             return
         }
@@ -90,31 +155,72 @@ final class AppState: ObservableObject {
             library.update(id) { $0.errorMessage = "議事録の保存先が未設定です。設定で選んでください。" }
             return
         }
-        library.update(id) { $0.status = .summarizing; $0.errorMessage = nil }
-        activity[id] = "\(config.name) に接続中"
+        let onBattery = !power.isOnAC && !force
+        let runnable = onBattery ? chain.filter { !$0.isLocal } : chain
+        let hasLocal = chain.contains { $0.isLocal }
+        let structure = templates.structure(named: template)
+
+        library.update(id) { $0.status = .summarizing; $0.errorMessage = nil; $0.pendingSummary = nil }
 
         Task {
-            let provider = Providers.make(config)
-            do {
+            var failures: [String] = []
+            for config in runnable {
+                let provider = Providers.make(config)
+                activity[id] = "\(config.name) に接続中"
                 guard await provider.isAvailable() else {
-                    throw LLMError.notConfigured("\(config.name) に接続できません（URL・APIキー・ネットワークを確認してください）")
+                    failures.append(LLMError.unreachable(config.name).localizedDescription)
+                    continue
                 }
-                let summarizer = Summarizer(provider: provider) { message in
-                    Task { @MainActor in self.activity[id] = message }
+                do {
+                    let summarizer = Summarizer(provider: provider) { message in
+                        Task { @MainActor in self.activity[id] = "\(config.name): \(message)" }
+                    }
+                    let draft = try await summarizer.summarize(transcript, structure: structure, recordedAt: item.createdAt)
+                    let engineName = "\(config.name) (\(config.model))"
+                    let url = try MinutesWriter.write(draft, item: item, engine: engineName, to: folder)
+                    library.update(id) {
+                        $0.status = .done
+                        $0.title = draft.title
+                        $0.minutesPath = url.path
+                        $0.engine = engineName
+                    }
+                    activity[id] = nil
+                    if let done = library.item(id) { notifier.summarized(done) }
+                    return
+                } catch {
+                    failures.append("\(config.name): \(error.localizedDescription)")
                 }
-                let draft = try await summarizer.summarize(transcript, template: template, recordedAt: item.createdAt)
-                let engine = "\(config.name) (\(config.model))"
-                let url = try MinutesWriter.write(draft, item: item, engine: engine, to: folder)
-                library.update(id) {
-                    $0.status = .done
-                    $0.title = draft.title
-                    $0.minutesPath = url.path
-                    $0.engine = engine
-                }
-            } catch {
-                library.update(id) { $0.status = .transcribed; $0.errorMessage = error.localizedDescription }
             }
+
             activity[id] = nil
+            if onBattery, hasLocal {
+                library.update(id) {
+                    $0.status = .waitingPower
+                    $0.pendingSummary = PendingSummary(engine: engine, template: template, queuedAt: Date())
+                    $0.errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+                }
+                if let queued = library.item(id) { notifier.queuedForPower(queued) }
+            } else {
+                library.update(id) { $0.status = .transcribed; $0.errorMessage = failures.joined(separator: "\n") }
+                notifier.failed("要約できませんでした", failures.last ?? item.displayTitle)
+            }
+        }
+    }
+
+    /// Run a waiting job now, on battery.
+    func forceRun(_ id: String) {
+        guard let pending = library.item(id)?.pendingSummary else { return }
+        summarize(id, engine: pending.engine, template: pending.template, force: true)
+    }
+
+    func cancelWaiting(_ id: String) {
+        library.update(id) { $0.status = .transcribed; $0.pendingSummary = nil }
+    }
+
+    private func resumeWaitingForPower() {
+        for item in library.items where item.status == .waitingPower {
+            guard let pending = item.pendingSummary else { continue }
+            summarize(item.id, engine: pending.engine, template: pending.template)
         }
     }
 

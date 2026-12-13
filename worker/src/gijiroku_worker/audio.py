@@ -24,24 +24,27 @@ def load_mono_16k(path: Path) -> np.ndarray:
     return mono
 
 
-def _normalize(track: np.ndarray) -> np.ndarray:
+def gain_for(track: np.ndarray) -> float:
+    """Gain that brings the track's peak to a common level (1.0 for near-silence)."""
     peak = float(np.max(np.abs(track))) if len(track) else 0.0
-    if peak < 1e-4:
-        return track
-    return track * (_TRACK_PEAK / peak)
+    return 1.0 if peak < 1e-4 else _TRACK_PEAK / peak
 
 
-def mix(tracks: list[np.ndarray]) -> np.ndarray:
-    """Mix tracks into one, balancing their levels first."""
-    tracks = [t for t in tracks if len(t) > 0]
-    if not tracks:
+def mix(tracks: list[np.ndarray], gains: list[float] | None = None) -> np.ndarray:
+    """Mix tracks into one, balancing their levels first.
+
+    `gains` overrides the per-track gain, e.g. to keep the gain measured before echo
+    cancellation so a mic track that held only echo is not amplified back up.
+    """
+    if gains is None:
+        gains = [gain_for(t) for t in tracks]
+    pairs = [(t, g) for t, g in zip(tracks, gains) if len(t) > 0]
+    if not pairs:
         return np.zeros(0, dtype=np.float32)
-    if len(tracks) == 1:
-        return _normalize(tracks[0]).astype(np.float32)
-    length = max(len(t) for t in tracks)
+    length = max(len(t) for t, _ in pairs)
     out = np.zeros(length, dtype=np.float32)
-    for t in tracks:
-        out[: len(t)] += _normalize(t)
+    for t, g in pairs:
+        out[: len(t)] += t * g
     peak = float(np.max(np.abs(out)))
     if peak > 0.99:
         out *= 0.99 / peak

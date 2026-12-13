@@ -120,17 +120,24 @@ struct SquarePicker<Value: Hashable>: View {
     }
 
     private func popUp() {
-        let menu = NSMenu()
-        for option in options {
-            let item = NSMenuItem(title: option.label, action: #selector(MenuAction.run), keyEquivalent: "")
-            let action = MenuAction { selection = option.value }
-            item.target = action
-            item.representedObject = action  // keeps the target alive while the menu is open
-            item.state = option.value == selection ? .on : .off
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        popUpMenu(options.map { option in
+            (option.label, option.value == selection, { selection = option.value })
+        })
     }
+}
+
+/// Show a native menu at the mouse pointer. Each item: title, checked, action.
+func popUpMenu(_ items: [(String, Bool, () -> Void)]) {
+    let menu = NSMenu()
+    for (title, checked, handler) in items {
+        let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
+        let action = MenuAction(handler)
+        item.target = action
+        item.representedObject = action  // keeps the target alive while the menu is open
+        item.state = checked ? .on : .off
+        menu.addItem(item)
+    }
+    menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
 }
 
 private final class MenuAction: NSObject {
