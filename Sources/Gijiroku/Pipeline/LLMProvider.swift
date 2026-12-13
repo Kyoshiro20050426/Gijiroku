@@ -9,11 +9,11 @@ enum LLMError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured(let what): "プロバイダの設定が足りません: \(what)"
-        case .http(let code, let body): "APIエラー (HTTP \(code)): \(body.prefix(300))"
-        case .badResponse: "APIの応答を読み取れませんでした。"
-        case .refused: "モデルが要約を断りました（安全フィルタ）。別のエンジンで試してください。"
-        case .unreachable(let name): "\(name) に接続できません（URL・APIキー・ネットワークを確認してください）"
+        case .notConfigured(let what): L("プロバイダの設定が足りません: \(what)")
+        case .http(let code, let body): L("APIエラー (HTTP \(code)): \(body.prefix(300))")
+        case .badResponse: L("APIの応答を読み取れませんでした。")
+        case .refused: L("モデルが要約を断りました（安全フィルタ）。別のエンジンで試してください。")
+        case .unreachable(let name): L("\(name) に接続できません（URL・APIキー・ネットワークを確認してください）")
         }
     }
 }
@@ -47,7 +47,7 @@ enum Providers {
     fileprivate static func endpoint(_ config: ProviderConfig, _ path: String) throws -> URL {
         var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
-        guard !base.isEmpty, let url = URL(string: base + path) else { throw LLMError.notConfigured("ベースURL") }
+        guard !base.isEmpty, let url = URL(string: base + path) else { throw LLMError.notConfigured(L("ベースURL")) }
         return url
     }
 }
@@ -75,8 +75,8 @@ struct AnthropicProvider: LLMProvider {
     }
 
     func complete(system: String, user: String) async throws -> String {
-        guard let apiKey, !apiKey.isEmpty else { throw LLMError.notConfigured("APIキー") }
-        guard !config.model.isEmpty else { throw LLMError.notConfigured("モデル名") }
+        guard let apiKey, !apiKey.isEmpty else { throw LLMError.notConfigured(L("APIキー")) }
+        guard !config.model.isEmpty else { throw LLMError.notConfigured(L("モデル名")) }
         var r = request(try Providers.endpoint(config, "/messages"))
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -127,7 +127,7 @@ struct OpenAICompatibleProvider: LLMProvider {
     }
 
     func complete(system: String, user: String) async throws -> String {
-        guard !config.model.isEmpty else { throw LLMError.notConfigured("モデル名") }
+        guard !config.model.isEmpty else { throw LLMError.notConfigured(L("モデル名")) }
         var r = request(try Providers.endpoint(config, "/chat/completions"))
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")

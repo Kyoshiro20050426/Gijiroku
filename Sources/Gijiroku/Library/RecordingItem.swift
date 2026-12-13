@@ -6,19 +6,24 @@ enum AudioSource: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .microphone: "マイク"
-        case .system: "システム音声"
-        case .file: "ファイル"
+        case .microphone: L("マイク")
+        case .system: L("システム音声")
+        case .file: L("ファイル")
         }
     }
 
-    var fileName: String {
+    private var baseName: String {
         switch self {
-        case .microphone: "mic.caf"
-        case .system: "system.caf"
-        case .file: "imported.caf"
+        case .microphone: "mic"
+        case .system: "system"
+        case .file: "imported"
         }
     }
+
+    /// The working copy on this Mac (16 kHz mono Float32 CAF).
+    var fileName: String { baseName + ".caf" }
+    /// The copy in the backup folder (lossless FLAC, about a third of the size).
+    var backupFileName: String { baseName + ".flac" }
 }
 
 /// A summary that waits for AC power (a local engine was chosen while on battery).
@@ -35,14 +40,14 @@ struct RecordingItem: Codable, Identifiable, Hashable {
 
         var label: String {
             switch self {
-            case .recording: "録音中"
-            case .recorded: "文字起こし待ち"
-            case .transcribing: "文字起こし中"
-            case .transcribed: "要約待ち"
-            case .waitingPower: "電源待ち"
-            case .summarizing: "要約中"
-            case .done: "完了"
-            case .failed: "エラー"
+            case .recording: L("録音中")
+            case .recorded: L("文字起こし待ち")
+            case .transcribing: L("文字起こし中")
+            case .transcribed: L("要約待ち")
+            case .waitingPower: L("電源待ち")
+            case .summarizing: L("要約中")
+            case .done: L("完了")
+            case .failed: L("エラー")
             }
         }
     }
@@ -60,14 +65,28 @@ struct RecordingItem: Codable, Identifiable, Hashable {
     var pendingSummary: PendingSummary?
     /// Original file name for imported audio.
     var importedFrom: String?
+    /// Folder of the copy in the backup location.
+    var backupPath: String?
+    var backupStartedAt: Date?
+    /// When every file of the backup was seen uploaded (or at once for a plain folder).
+    var uploadConfirmedAt: Date?
+    /// When the audio and transcript on this Mac were removed; they are read from the backup since.
+    var localDataRemovedAt: Date?
 
+    /// This recording's folder on this Mac. `meta.json` always stays here.
     var folder: URL { AppPaths.recordings.appendingPathComponent(id, isDirectory: true) }
-    var trackURLs: [URL] { sources.map { folder.appendingPathComponent($0.fileName) } }
-    var transcriptURL: URL { folder.appendingPathComponent("transcript.json") }
-    var transcriptTextURL: URL { folder.appendingPathComponent("transcript.txt") }
+    var backupFolder: URL? { backupPath.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+    var isLocalDataRemoved: Bool { localDataRemovedAt != nil && backupFolder != nil }
+    /// Where the audio and transcript live now.
+    var dataFolder: URL { isLocalDataRemoved ? backupFolder! : folder }
+    var trackURLs: [URL] {
+        sources.map { dataFolder.appendingPathComponent(isLocalDataRemoved ? $0.backupFileName : $0.fileName) }
+    }
+    var transcriptURL: URL { dataFolder.appendingPathComponent("transcript.json") }
+    var transcriptTextURL: URL { dataFolder.appendingPathComponent("transcript.txt") }
     var metaURL: URL { folder.appendingPathComponent("meta.json") }
 
-    var displayTitle: String { title ?? "録音 \(Fmt.listFormatter.string(from: createdAt))" }
+    var displayTitle: String { title ?? L("録音 \(Fmt.listFormatter.string(from: createdAt))") }
     var hasTranscript: Bool { FileManager.default.fileExists(atPath: transcriptURL.path) }
 }
 

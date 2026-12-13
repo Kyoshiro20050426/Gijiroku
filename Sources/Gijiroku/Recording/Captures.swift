@@ -9,16 +9,21 @@ enum CaptureError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .microphoneDenied: "マイクの使用が許可されていません。システム設定 > プライバシーとセキュリティ > マイク で許可してください。"
-        case .noInputDevice: "使用できるマイクが見つかりません。"
-        case .noDisplay: "システム音声を取り込むためのディスプレイが見つかりません。"
+        case .microphoneDenied: L("マイクの使用が許可されていません。システム設定 > プライバシーとセキュリティ > マイク で許可してください。")
+        case .noInputDevice: L("使用できるマイクが見つかりません。")
+        case .noDisplay: L("システム音声を取り込むためのディスプレイが見つかりません。")
         }
     }
 }
 
-/// Microphone input via AVAudioEngine.
+/// Microphone input via AVAudioEngine. When the input device changes (a headset is
+/// unplugged, the lid closes on the built-in mic, …) it switches to the new default input.
 final class MicCapture {
     private let engine = AVAudioEngine()
+    private var writer: TrackWriter?
+    private var observer: NSObjectProtocol?
+    /// Called on the main queue after the input device changed: true when recording continues.
+    var onDeviceChange: ((Bool) -> Void)?
 
     static func requestAccess() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -29,6 +34,22 @@ final class MicCapture {
     }
 
     func start(writer: TrackWriter) throws {
+        self.writer = writer
+        try installAndStart()
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in self?.restart() }
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    private func installAndStart() throws {
+        guard let writer else { return }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noInputDevice }
@@ -40,9 +61,15 @@ final class MicCapture {
         try engine.start()
     }
 
-    func stop() {
+    private func restart() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        do {
+            try installAndStart()
+            onDeviceChange?(true)
+        } catch {
+            onDeviceChange?(false)
+        }
     }
 }
 

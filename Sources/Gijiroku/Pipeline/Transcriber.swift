@@ -7,9 +7,9 @@ enum TranscriberError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .uvNotFound: "uv が見つかりません。https://docs.astral.sh/uv/ の手順でインストールするか、設定で uv の場所を指定してください。"
-        case .workerNotFound: "文字起こしワーカー (worker フォルダ) が見つかりません。設定でワーカーの場所を指定してください。"
-        case .failed(let message): "文字起こしに失敗しました: \(message)"
+        case .uvNotFound: L("uv が見つかりません。https://docs.astral.sh/uv/ の手順でインストールするか、設定で uv の場所を指定してください。")
+        case .workerNotFound: L("文字起こしワーカー (worker フォルダ) が見つかりません。設定でワーカーの場所を指定してください。")
+        case .failed(let message): L("文字起こしに失敗しました: \(message)")
         }
     }
 }
@@ -43,14 +43,33 @@ struct Transcriber {
         }
     }
 
+    var isUVInstalled: Bool { locateUV() != nil }
+
     /// With `echoCancel`, inputs must be [mic, system]: the system audio is removed from the mic first.
     func transcribe(
         inputs: [URL],
         language: String,
         output: URL,
         echoCancel: Bool = false,
-        progress: @escaping (String) -> Void
+        progress: @escaping @Sendable (String) -> Void
     ) async throws {
+        var args = ["transcribe", "--language", language, "--model", model, "--output", output.path]
+        for input in inputs { args += ["--input", input.path] }
+        if echoCancel, inputs.count == 2 { args.append("--echo-cancel") }
+        progress(L("文字起こしの準備中（初回はモデルのダウンロードに数分かかります）"))
+        try await runWorker(args, progress: progress)
+        guard FileManager.default.fileExists(atPath: output.path) else {
+            throw TranscriberError.failed(L("書き起こしのファイルができませんでした"))
+        }
+    }
+
+    /// Build the Python environment and download the model (first-run setup).
+    func prepare(progress: @escaping @Sendable (String) -> Void) async throws {
+        progress(L("Python の環境を準備しています（初回は数分かかります）"))
+        try await runWorker(["prepare", "--model", model], progress: progress)
+    }
+
+    private func runWorker(_ command: [String], progress: @escaping @Sendable (String) -> Void) async throws {
         guard let uv = locateUV() else { throw TranscriberError.uvNotFound }
         guard let worker = locateWorker() else { throw TranscriberError.workerNotFound }
         try AppPaths.ensure(AppPaths.workerEnvironment)
@@ -59,9 +78,7 @@ struct Transcriber {
         if FileManager.default.fileExists(atPath: worker.appendingPathComponent("uv.lock").path) {
             args.append("--frozen")
         }
-        args += ["gijiroku-worker", "transcribe", "--language", language, "--model", model, "--output", output.path]
-        for input in inputs { args += ["--input", input.path] }
-        if echoCancel, inputs.count == 2 { args.append("--echo-cancel") }
+        args += ["gijiroku-worker"] + command
 
         let process = Process()
         process.executableURL = uv
@@ -83,10 +100,11 @@ struct Transcriber {
             guard !data.isEmpty else { return }
             for line in lines.feed(data) {
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
-                let event = obj["event"] as? String
-                let message = obj["message"] as? String
-                if event == "progress", let message { progress(message) }
-                if event == "error", let message { lines.lastError = message }
+                switch obj["event"] as? String {
+                case "progress": progress(Self.describe(obj))
+                case "error": lines.lastError = obj["message"] as? String
+                default: break
+                }
             }
         }
         let errTail = TailBuffer()
@@ -95,7 +113,6 @@ struct Transcriber {
             if !data.isEmpty { errTail.append(data) }
         }
 
-        progress("文字起こしの準備中（初回はモデルのダウンロードに数分かかります）")
         let status: Int32 = try await withCheckedThrowingContinuation { cont in
             process.terminationHandler = { cont.resume(returning: $0.terminationStatus) }
             do { try process.run() } catch { cont.resume(throwing: error) }
@@ -103,8 +120,29 @@ struct Transcriber {
         stdout.fileHandleForReading.readabilityHandler = nil
         stderr.fileHandleForReading.readabilityHandler = nil
 
-        guard status == 0, FileManager.default.fileExists(atPath: output.path) else {
+        guard status == 0 else {
             throw TranscriberError.failed(lines.lastError ?? errTail.text.suffix(400).description)
+        }
+    }
+
+    /// The worker's progress event in the app's language.
+    private static func describe(_ event: [String: Any]) -> String {
+        switch event["stage"] as? String {
+        case "loading": return L("音声を読み込んでいます")
+        case "aec":
+            switch event["result"] as? String {
+            case "none": return L("回り込みは見つかりませんでした（ヘッドホン使用など）")
+            case "done": return L("エコー除去が完了しました")
+            default: return L("スピーカーから回り込んだ音を除去しています")
+            }
+        case "download": return L("モデルをダウンロードしています")
+        case "model": return L("モデルを準備しています")
+        case "transcribing":
+            if let step = event["step"] as? Int, let steps = event["steps"] as? Int, steps > 1 {
+                return L("文字起こし中 (\(step)/\(steps))")
+            }
+            return L("文字起こし中")
+        default: return event["message"] as? String ?? ""
         }
     }
 }

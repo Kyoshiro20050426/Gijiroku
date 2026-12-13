@@ -8,26 +8,41 @@ enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
-        case .auto: "自動判定"
-        case .meeting: "ミーティング"
-        case .lecture: "授業ノート"
+        case .auto: L("自動判定")
+        case .meeting: L("ミーティング")
+        case .lecture: L("授業ノート")
         }
     }
 
+    /// The headings of the minutes. Written to a template file the user can edit; the
+    /// built-in text follows the app's language so the headings match the UI.
     var structure: String {
+        let english = Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true
+        let meeting = english ? Self.meetingEN : Self.meetingJA
+        let lecture = english ? Self.lectureEN : Self.lectureJA
         switch self {
-        case .meeting:
-            return Self.meetingStructure
-        case .lecture:
-            return Self.lectureStructure
+        case .meeting: return meeting
+        case .lecture: return lecture
+        case .auto where english:
+            return """
+            First decide whether this is a meeting (meeting, discussion, seminar), a lecture (class, briefing) or something else.
+            For a meeting, use:
+            \(meeting)
+
+            For a lecture, use:
+            \(lecture)
+
+            Otherwise, choose headings that fit the content.
+            In every case, leave out headings that would be empty.
+            """
         case .auto:
             return """
             まず内容がミーティング（会議・打ち合わせ・ゼミ）か、授業（講義・説明会）か、その他かを判断してください。
             ミーティングなら次の構成:
-            \(Self.meetingStructure)
+            \(meeting)
 
             授業なら次の構成:
-            \(Self.lectureStructure)
+            \(lecture)
 
             その他なら、内容に合った見出しを自分で選んでください。
             どの場合も、中身のない見出しは省いてください。
@@ -35,7 +50,7 @@ enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    private static let meetingStructure = """
+    private static let meetingJA = """
     ## 概要
     （2〜3文）
     ## 要点
@@ -48,7 +63,7 @@ enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
     （箇条書き）
     """
 
-    private static let lectureStructure = """
+    private static let lectureJA = """
     ## 概要
     （2〜3文）
     ## 要点
@@ -59,6 +74,32 @@ enum MinutesTemplate: String, CaseIterable, Identifiable, Codable {
     （提出物、締切、次回の予告など）
     ## 復習ポイント
     （箇条書き）
+    """
+
+    private static let meetingEN = """
+    ## Summary
+    (2–3 sentences)
+    ## Key points
+    (bullet list)
+    ## Decisions
+    (bullet list)
+    ## To-dos
+    - [ ] Task (owner: name / due: date) — only when the owner or the date was said
+    ## Open issues and next agenda
+    (bullet list)
+    """
+
+    private static let lectureEN = """
+    ## Summary
+    (2–3 sentences)
+    ## Key points
+    (bullet list, in the order of the explanation)
+    ## Key terms and concepts
+    (term: explanation)
+    ## Assignments and announcements
+    (submissions, deadlines, what comes next time)
+    ## Review points
+    (bullet list)
     """
 }
 
@@ -87,7 +128,7 @@ struct Summarizer {
             materialKind = "書き起こしを部分ごとにまとめたメモ"
         }
 
-        progress("議事録を作成中")
+        progress(L("議事録を作成中"))
         let system = """
         あなたは会議や授業の音声書き起こしから議事録を作るアシスタントです。
         - 書き起こしは音声認識の結果なので、誤変換や言い間違いを含みます。文脈から正しい語に直して読んでください。
@@ -123,7 +164,7 @@ struct Summarizer {
             let chunks = Self.split(current, maxChars: budget)
             var notes: [String] = []
             for (i, chunk) in chunks.enumerated() {
-                progress("長い書き起こしを分割して要約中 (\(i + 1)/\(chunks.count))" + (round > 1 ? " 第\(round)段" : ""))
+                progress(L("長い書き起こしを分割して要約中 (\(i + 1)/\(chunks.count))") + (round > 1 ? L(" 第\(round)段") : ""))
                 let system = """
                 あなたは長い会議や授業の書き起こしを、後で議事録にまとめるためのメモに圧縮します。
                 - 書き起こしは音声認識の結果なので、誤変換は文脈から直してください。
@@ -174,7 +215,7 @@ struct Summarizer {
             text = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().joined(separator: "\n")
             if text.hasSuffix("```") { text = String(text.dropLast(3)) }
         }
-        var title = "議事録"
+        var title = L("議事録")
         var type = "other"
         var bodyLines: [Substring] = []
         var inHeader = true
@@ -196,7 +237,7 @@ struct Summarizer {
             bodyLines.append(line)
         }
         if !["meeting", "lecture", "other"].contains(type) { type = "other" }
-        if title.isEmpty { title = "議事録" }
+        if title.isEmpty { title = L("議事録") }
         let body = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return MinutesDraft(title: title, type: type, body: body)
     }

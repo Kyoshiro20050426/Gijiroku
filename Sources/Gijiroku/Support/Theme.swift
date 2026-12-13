@@ -49,6 +49,8 @@ struct SquareButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: compact ? 11 : 13, weight: .medium))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(Palette.text.opacity(isEnabled ? 1 : 0.35))
             .padding(.horizontal, compact ? 8 : 12)
             .padding(.vertical, compact ? 4 : 7)
@@ -109,7 +111,7 @@ struct SquarePicker<Value: Hashable>: View {
     var body: some View {
         Button(action: popUp) {
             HStack(spacing: 6) {
-                Text(options.first { $0.value == selection }?.label ?? "選択してください")
+                Text(options.first { $0.value == selection }?.label ?? L("選択してください"))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))

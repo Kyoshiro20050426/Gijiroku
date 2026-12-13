@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "会議や授業の音声を録音して文字起こしするためにマイクを使います。";
+"NSScreenCaptureUsageDescription" = "Zoom などほかのアプリの音声（システム音声）を録音するために使います。画面は記録しません。";

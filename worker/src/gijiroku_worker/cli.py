@@ -40,9 +40,9 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         tracks[0], delay = cancel_echo(tracks[0], tracks[1])
         separate = True
         if delay is None:
-            emit("progress", stage="aec", message="回り込みは見つかりませんでした（ヘッドホン使用など）")
+            emit("progress", stage="aec", result="none", message="回り込みは見つかりませんでした（ヘッドホン使用など）")
         else:
-            emit("progress", stage="aec", message="エコー除去が完了しました", delay_ms=round(delay / 16, 1))
+            emit("progress", stage="aec", result="done", message="エコー除去が完了しました", delay_ms=round(delay / 16, 1))
     mixed = audio.mix(tracks, gains)
     if args.mixed_output:
         import soundfile as sf
@@ -63,7 +63,7 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     detected = language
     for i, track in enumerate(passes):
         label = "文字起こし中" + (f" ({i + 1}/{len(passes)})" if len(passes) > 1 else "")
-        emit("progress", stage="transcribing", message=label, duration=duration)
+        emit("progress", stage="transcribing", message=label, duration=duration, step=i + 1, steps=len(passes))
         found, lang = transcribe_track(track, model=args.model, language=language)
         segments += found
         detected = detected or lang
@@ -84,6 +84,19 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prepare(args: argparse.Namespace) -> int:
+    """Download the model (and load MLX once) so the first transcription starts at once."""
+    emit("progress", stage="download", message="モデルをダウンロードしています", model=args.model)
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(repo_id=args.model)
+    emit("progress", stage="model", message="モデルを準備しています", model=args.model)
+    import mlx.core  # noqa: F401  (fails early if MLX cannot run on this Mac)
+
+    emit("done", model=args.model, path=path)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gijiroku-worker")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -100,6 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument("--mixed-output", help="also write the mixed audio (16 kHz WAV) here")
     t.set_defaults(func=cmd_transcribe)
+
+    p = sub.add_parser("prepare", help="download the model ahead of the first transcription")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="Hugging Face repo of an MLX Whisper model")
+    p.set_defaults(func=cmd_prepare)
     return parser
 
 

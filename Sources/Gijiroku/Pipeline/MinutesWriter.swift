@@ -38,7 +38,7 @@ enum MinutesWriter {
         let banned = CharacterSet(charactersIn: "/\\:*?\"<>|#^[]\n\r\t")
         let cleaned = title.unicodeScalars.map { banned.contains($0) ? "_" : String($0) }.joined()
             .trimmingCharacters(in: .whitespaces)
-        return String((cleaned.isEmpty ? "議事録" : cleaned).prefix(60))
+        return String((cleaned.isEmpty ? L("議事録") : cleaned).prefix(60))
     }
 
     private static func yamlString(_ s: String) -> String {

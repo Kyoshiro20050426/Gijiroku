@@ -10,7 +10,7 @@ enum Fmt {
 
     /// 3725 → "62分"
     static func minutes(_ seconds: TimeInterval) -> String {
-        "\(max(1, Int((seconds / 60).rounded())))分"
+        L("\(max(1, Int((seconds / 60).rounded())))分")
     }
 
     static let idFormatter: DateFormatter = {

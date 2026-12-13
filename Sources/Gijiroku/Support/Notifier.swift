@@ -20,8 +20,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func setUp() {
         guard let center else { return }
         center.delegate = self
-        let extend = UNNotificationAction(identifier: Action.extend10.rawValue, title: "10分延長")
-        let stop = UNNotificationAction(identifier: Action.stopNow.rawValue, title: "今すぐ停止", options: [.destructive])
+        let extend = UNNotificationAction(identifier: Action.extend10.rawValue, title: L("10分延長"))
+        let stop = UNNotificationAction(identifier: Action.stopNow.rawValue, title: L("今すぐ停止"), options: [.destructive])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.timerCategory, actions: [extend, stop], intentIdentifiers: []),
         ])
@@ -31,30 +31,62 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func timerWarning(stopAt: Date) {
         post(
             id: "timer-warning",
-            title: "まもなく録音を停止します",
-            body: "\(stopAt.formatted(date: .omitted, time: .shortened)) に停止タイマーで止まります。",
+            title: L("まもなく録音を停止します"),
+            body: L("\(stopAt.formatted(date: .omitted, time: .shortened)) に停止タイマーで止まります。"),
             category: Self.timerCategory
         )
     }
 
     func transcribed(_ item: RecordingItem) {
-        post(id: "transcribed-\(item.id)", title: "文字起こしが終わりました", body: item.displayTitle)
+        post(id: "transcribed-\(item.id)", title: L("文字起こしが終わりました"), body: item.displayTitle)
     }
 
     func queuedForPower(_ item: RecordingItem) {
         post(
             id: "queued-\(item.id)",
-            title: "電源待ちの列に入れました",
-            body: "\(item.displayTitle) はローカルのモデルで要約します。電源につなぐと自動で始まります。"
+            title: L("電源待ちの列に入れました"),
+            body: L("\(item.displayTitle) はローカルのモデルで要約します。電源につなぐと自動で始まります。")
         )
     }
 
     func summarized(_ item: RecordingItem) {
         post(
             id: "done-\(item.id)",
-            title: "議事録ができました",
+            title: L("議事録ができました"),
             body: item.displayTitle,
             userInfo: item.minutesPath.map { ["open": $0] } ?? [:]
+        )
+    }
+
+    func microphoneChanged(continues: Bool) {
+        if continues {
+            post(id: "mic-changed", title: L("マイクが切り替わりました"), body: L("新しい入力で録音を続けています。"))
+        } else {
+            post(id: "mic-lost", title: L("マイクが切断されました"), body: L("使えるマイクがありません。マイクの音は録音されていません。"))
+        }
+    }
+
+    func lidClosed() {
+        post(
+            id: "lid-closed",
+            title: L("蓋が閉じられました"),
+            body: L("内蔵マイクは蓋を閉じると使えません。外部マイクかシステム音声だけが録音されます。")
+        )
+    }
+
+    func batteryLow(percent: Int, stopAt: Int) {
+        post(
+            id: "battery-low",
+            title: L("バッテリー残量が少なくなっています（\(percent)%）"),
+            body: L("\(stopAt)% になると録音を停止して保存します。電源につないでください。")
+        )
+    }
+
+    func batteryStopped(percent: Int) {
+        post(
+            id: "battery-stop",
+            title: L("バッテリー残量が \(percent)% のため録音を停止しました"),
+            body: L("ここまでの録音は保存しました。")
         )
     }
 
