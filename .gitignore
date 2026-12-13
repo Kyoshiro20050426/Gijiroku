@@ -1,0 +1,8 @@
+.DS_Store
+/.build/
+/.swiftpm/
+/dist/
+*.xcodeproj/xcuserdata/
+worker/.venv/
+__pycache__/
+*.pyc

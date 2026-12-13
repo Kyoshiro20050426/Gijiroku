@@ -1,0 +1,258 @@
+import SwiftUI
+
+/// The inference page: every recording, its state, and the controls to summarise it.
+struct MainView: View {
+    @ObservedObject var app: AppState
+    @ObservedObject var library: RecordingLibrary
+    @ObservedObject var recorder: Recorder
+    @ObservedObject var settings: AppSettings
+    var openSettings: () -> Void
+
+    private var accent: Color { Palette.accent(recording: recorder.isRecording) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 280)
+            Rectangle().fill(Palette.line).frame(width: 1)
+            Group {
+                if let id = app.selectedID, let item = library.item(id) {
+                    RecordingDetail(app: app, settings: settings, item: item, activity: app.activity[id])
+                        .id(id)
+                } else {
+                    VStack(spacing: 8) {
+                        Text("録音を選んでください").foregroundStyle(Palette.secondaryText)
+                        Text("左上の操作パネルで録音すると、ここに並びます。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .frame(minWidth: 820, minHeight: 520)
+        .background(Palette.background)
+        .foregroundStyle(Palette.text)
+        .environment(\.accent, accent)
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("録音").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button(action: openSettings) { Image(systemName: "gearshape") }
+                    .buttonStyle(SquareButtonStyle(compact: true))
+                    .help("設定")
+            }
+            .padding(12)
+            Rectangle().fill(Palette.line).frame(height: 1)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(library.items) { item in
+                        RecordingRow(item: item, selected: item.id == app.selectedID, activity: app.activity[item.id])
+                            .contentShape(Rectangle())
+                            .onTapGesture { app.selectedID = item.id }
+                    }
+                }
+            }
+        }
+        .background(Palette.background)
+    }
+}
+
+private struct RecordingRow: View {
+    let item: RecordingItem
+    let selected: Bool
+    let activity: String?
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(selected ? accent : Color.clear).frame(width: 3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.displayTitle)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(Fmt.listFormatter.string(from: item.createdAt))
+                    Text(Fmt.clock(item.duration)).font(.system(size: 11, design: .monospaced))
+                    Spacer()
+                    StatusBadge(status: item.status, busy: activity != nil)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.secondaryText)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        }
+        .background(selected ? Palette.surface : Color.clear)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 1) }
+    }
+}
+
+struct StatusBadge: View {
+    let status: RecordingItem.Status
+    var busy = false
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Text(status.label)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(Palette.text)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .overlay(Rectangle().stroke(color, lineWidth: 1))
+    }
+
+    private var color: Color {
+        switch status {
+        case .failed: Palette.recordingAccent
+        case .done: accent
+        default: busy ? accent : Palette.line
+        }
+    }
+}
+
+private struct RecordingDetail: View {
+    @ObservedObject var app: AppState
+    @ObservedObject var settings: AppSettings
+    let item: RecordingItem
+    let activity: String?
+
+    @State private var providerID: UUID?
+    @State private var template: MinutesTemplate = .auto
+    @State private var language = "ja"
+    @State private var confirmDelete = false
+
+    private var busy: Bool { item.status == .transcribing || item.status == .summarizing || item.status == .recording }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                if let activity {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(activity).font(.system(size: 12))
+                    }
+                }
+                if let error = item.errorMessage {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.recordingAccent)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                section("文字起こし") { transcriptControls }
+                section("推論") { inferenceControls }
+                if item.minutesPath != nil {
+                    section("議事録") { minutesControls }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear {
+            providerID = settings.selectedProvider?.id
+            language = item.language
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(item.displayTitle).font(.system(size: 18, weight: .semibold))
+                Spacer()
+                StatusBadge(status: item.status, busy: activity != nil)
+            }
+            Text("\(Fmt.listFormatter.string(from: item.createdAt))　\(Fmt.clock(item.duration))　\(item.sources.map(\.label).joined(separator: " + "))")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.secondaryText)
+        }
+    }
+
+    private var transcriptControls: some View {
+        HStack(spacing: 8) {
+            Text("言語").font(.system(size: 12))
+            SquarePicker(options: AppSettings.languages.map { ($0.code, $0.label) }, selection: $language, width: 120)
+                .disabled(busy)
+            Button(item.hasTranscript ? "文字起こしをやり直す" : "文字起こしを実行") {
+                app.library.update(item.id) { $0.language = language }
+                app.enqueueTranscription(item.id)
+            }
+            .buttonStyle(SquareButtonStyle())
+            .disabled(busy)
+            if item.hasTranscript {
+                Button("書き起こしを開く") { NSWorkspace.shared.open(item.transcriptTextURL) }
+                    .buttonStyle(SquareButtonStyle())
+            }
+            Spacer()
+            Button("Finderで表示") { app.revealInFinder(item) }
+                .buttonStyle(SquareButtonStyle(compact: true))
+            Button("削除") { confirmDelete = true }
+                .buttonStyle(SquareButtonStyle(compact: true))
+                .disabled(busy)
+                .confirmationDialog("この録音をゴミ箱に移しますか？", isPresented: $confirmDelete) {
+                    Button("ゴミ箱に移す", role: .destructive) {
+                        app.selectedID = nil
+                        app.library.delete(item.id)
+                    }
+                } message: {
+                    Text("音声と書き起こしがゴミ箱に移ります。作成済みの議事録はそのまま残ります。")
+                }
+        }
+    }
+
+    private var inferenceControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if settings.providers.isEmpty {
+                Text("推論エンジンが未登録です。設定から追加してください。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.secondaryText)
+            }
+            HStack(spacing: 8) {
+                Text("エンジン").font(.system(size: 12))
+                SquarePicker(
+                    options: settings.providers.map { p in (Optional(p.id), p.isLocal ? "\(p.name)（ローカル）" : p.name) },
+                    selection: $providerID,
+                    width: 260
+                )
+                Text("構成").font(.system(size: 12)).padding(.leading, 8)
+                SquarePicker(options: MinutesTemplate.allCases.map { ($0, $0.label) }, selection: $template, width: 150)
+            }
+            Button {
+                app.summarize(item.id, providerID: providerID, template: template)
+            } label: {
+                Label(item.status == .done ? "もう一度推論する" : "推論開始", systemImage: "sparkles")
+            }
+            .buttonStyle(SquareButtonStyle(filled: true))
+            .disabled(busy || !item.hasTranscript || settings.providers.isEmpty)
+        }
+    }
+
+    private var minutesControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let engine = item.engine {
+                Text("エンジン: \(engine)").font(.system(size: 12)).foregroundStyle(Palette.secondaryText)
+            }
+            if let path = item.minutesPath {
+                Text(path).font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.secondaryText)
+                    .textSelection(.enabled)
+            }
+            Button("議事録を開く") { app.openMinutes(item) }
+                .buttonStyle(SquareButtonStyle())
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Rectangle().fill(Palette.surface))
+        .overlay(Rectangle().stroke(Palette.line, lineWidth: 1))
+    }
+}
