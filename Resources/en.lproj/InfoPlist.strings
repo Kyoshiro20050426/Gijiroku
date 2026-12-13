@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Gijiroku uses the microphone to record meetings and lectures for transcription.";
+"NSScreenCaptureUsageDescription" = "Gijiroku uses this to record the sound of other apps such as Zoom (system audio). The screen is not recorded.";

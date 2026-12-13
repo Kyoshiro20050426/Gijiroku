@@ -45,7 +45,7 @@ struct MainView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("録音").font(.system(size: 13, weight: .semibold))
+                Text("録音一覧").font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button(action: chooseFiles) { Image(systemName: "plus") }
                     .buttonStyle(SquareButtonStyle(compact: true))
@@ -84,7 +84,7 @@ struct MainView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = AudioImporter.contentTypes
-        panel.message = "文字起こしする音声・動画ファイルを選んでください"
+        panel.message = L("文字起こしする音声・動画ファイルを選んでください")
         if panel.runModal() == .OK { app.importFiles(panel.urls) }
     }
 }
@@ -103,7 +103,7 @@ private struct RecordingRow: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    Text(Fmt.listFormatter.string(from: item.createdAt))
+                    Text(Fmt.listFormatter.string(from: item.createdAt)).lineLimit(1)
                     Text(Fmt.clock(item.duration)).font(.system(size: 11, design: .monospaced))
                     Spacer()
                     StatusBadge(status: item.status, busy: activity != nil)
@@ -127,6 +127,8 @@ struct StatusBadge: View {
     var body: some View {
         Text(status.label)
             .font(.system(size: 10, weight: .medium))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(Palette.text)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -174,10 +176,10 @@ private struct RecordingDetail: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                section("文字起こし") { transcriptControls }
-                section("推論") { inferenceControls }
+                section(L("文字起こし")) { transcriptControls }
+                section(L("推論")) { inferenceControls }
                 if item.minutesPath != nil {
-                    section("議事録") { minutesControls }
+                    section(L("議事録")) { minutesControls }
                 }
             }
             .padding(20)
@@ -198,15 +200,37 @@ private struct RecordingDetail: View {
                 Spacer()
                 StatusBadge(status: item.status, busy: activity != nil)
             }
-            Text("\(Fmt.listFormatter.string(from: item.createdAt))　\(Fmt.clock(item.duration))　\(item.sources.map(\.label).joined(separator: " + "))")
+            Text(verbatim: "\(Fmt.listFormatter.string(from: item.createdAt))　\(Fmt.clock(item.duration))　\(item.sources.map(\.label).joined(separator: " + "))")
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.secondaryText)
+            if let backup = backupStatus {
+                HStack(spacing: 6) {
+                    Image(systemName: item.isLocalDataRemoved ? "icloud" : "externaldrive")
+                    Text(backup)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.secondaryText)
+            }
         }
+    }
+
+    private var backupStatus: String? {
+        if item.isLocalDataRemoved {
+            return L("このMacの音声と書き起こしは削除済みです。バックアップから読み込みます。")
+        }
+        guard let started = item.backupStartedAt else {
+            return settings.backupRoot != nil && item.hasTranscript ? L("バックアップ待ち") : nil
+        }
+        guard item.uploadConfirmedAt != nil else { return L("バックアップ済み・アップロード待ち") }
+        let days = settings.deleteLocalAfterDays
+        guard days > 0 else { return L("バックアップ済み") }
+        let due = started.addingTimeInterval(TimeInterval(days) * 86_400)
+        return L("バックアップ済み・\(Fmt.listFormatter.string(from: due)) 以降にこのMacから削除します")
     }
 
     private var transcriptControls: some View {
         HStack(spacing: 8) {
-            Text("言語").font(.system(size: 12))
+            Text("言語").font(.system(size: 12)).fixedSize()
             SquarePicker(options: AppSettings.languages.map { ($0.code, $0.label) }, selection: $language, width: 120)
                 .disabled(busy)
             Button(item.hasTranscript ? "文字起こしをやり直す" : "文字起こしを実行") {
@@ -231,7 +255,7 @@ private struct RecordingDetail: View {
                         app.library.delete(item.id)
                     }
                 } message: {
-                    Text("音声と書き起こしがゴミ箱に移ります。作成済みの議事録はそのまま残ります。")
+                    Text("このMacの音声と書き起こしがゴミ箱に移ります。作成済みの議事録とバックアップはそのまま残ります。")
                 }
         }
     }
@@ -249,10 +273,12 @@ private struct RecordingDetail: View {
                 Text("構成").font(.system(size: 12)).padding(.leading, 8)
                 SquarePicker(options: templates.names.map { ($0, $0) }, selection: $template, width: 150)
             }
-            Text(engineHint)
-                .font(.system(size: 11))
-                .foregroundStyle(Palette.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            if !engineHint.isEmpty {
+                Text(engineHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if item.status == .waitingPower {
                 HStack(spacing: 8) {
@@ -279,10 +305,11 @@ private struct RecordingDetail: View {
 
     private var engineHint: String {
         let chain = settings.chain(for: engine)
-        let names = chain.map { $0.isLocal ? "\($0.name)（ローカル）" : $0.name }.joined(separator: " → ")
-        var hint = engine == .auto ? "順に試します: \(names)" : names
+        guard !chain.isEmpty else { return "" }
+        let names = chain.map { $0.isLocal ? L("\($0.name)（ローカル）") : $0.name }.joined(separator: " → ")
+        var hint = engine == .auto ? L("順に試します: \(names)") : names
         if !power.isOnAC, chain.contains(where: \.isLocal) {
-            hint += "\nバッテリー駆動中のため、ローカルのエンジンは電源につなぐまで待ちます。"
+            hint += "\n" + L("バッテリー駆動中のため、ローカルのエンジンは電源につなぐまで待ちます。")
         }
         return hint
     }

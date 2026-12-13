@@ -33,6 +33,10 @@ final class Recorder: ObservableObject {
 
     /// Called with the finished recording after `stop()`.
     var onFinished: ((RecordingItem) -> Void)?
+    /// Called after recording has started.
+    var onStarted: (() -> Void)?
+    /// Called when the microphone changed during a recording: true when it continues on the new input.
+    var onMicrophoneChange: ((Bool) -> Void)?
     /// Called once per deadline when the stop timer has 5 minutes or less left.
     var onTimerWarning: ((Date) -> Void)?
     private var warnedDeadline: Date?
@@ -63,7 +67,7 @@ final class Recorder: ObservableObject {
         guard state == .idle else { return }
         let sources = selectedSources
         guard !sources.isEmpty else {
-            lastError = "録音する音源を1つ以上選んでください。"
+            lastError = L("録音する音源を1つ以上選んでください。")
             return
         }
         state = .starting
@@ -89,12 +93,13 @@ final class Recorder: ObservableObject {
                 switch source {
                 case .microphone:
                     let capture = MicCapture()
+                    capture.onDeviceChange = { [weak self] ok in self?.onMicrophoneChange?(ok) }
                     try capture.start(writer: writer)
                     mic = capture
                 case .system:
                     let capture = SystemAudioCapture()
                     capture.onError = { [weak self] error in
-                        Task { @MainActor in self?.lastError = "システム音声の取り込みが止まりました: \(error.localizedDescription)" }
+                        Task { @MainActor in self?.lastError = L("システム音声の取り込みが止まりました: \(error.localizedDescription)") }
                     }
                     try await capture.start(writer: writer)
                     system = capture
@@ -126,6 +131,7 @@ final class Recorder: ObservableObject {
             Task { @MainActor in self?.tick() }
         }
         updateDockBadge()
+        onStarted?()
     }
 
     func stop() async {

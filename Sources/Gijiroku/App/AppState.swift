@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 
 /// Wires recording, transcription and summarisation together.
@@ -10,6 +11,8 @@ final class AppState: ObservableObject {
     let templates: TemplateStore
     let power: PowerMonitor
     let notifier: Notifier
+    let backup: BackupManager
+    let sleepGuard = SleepGuard()
 
     /// Latest progress message per recording id.
     @Published private(set) var activity: [String: String] = [:]
@@ -17,6 +20,11 @@ final class AppState: ObservableObject {
 
     private var transcribeQueue: [String] = []
     private var transcribing = false
+    private var hotKey: HotKey?
+    private var watchers: Set<AnyCancellable> = []
+    private var recordingMonitor: Timer?
+    private var batteryWarned = false
+    private var lidWasClosed = false
 
     init() {
         settings = AppSettings()
@@ -25,12 +33,22 @@ final class AppState: ObservableObject {
         templates = TemplateStore()
         power = PowerMonitor()
         notifier = Notifier()
+        backup = BackupManager(settings: settings, library: library)
         library.load()
 
+        recorder.onStarted = { [weak self] in self?.recordingStarted() }
         recorder.onFinished = { [weak self] item in
+            self?.recordingEnded()
             self?.selectedID = item.id
             self?.enqueueTranscription(item.id)
         }
+        recorder.onMicrophoneChange = { [weak self] continues in
+            self?.notifier.microphoneChanged(continues: continues)
+        }
+        backup.onError = { [weak self] message in
+            self?.notifier.failed(L("バックアップできませんでした"), message)
+        }
+        power.onChange = { [weak self] in self?.checkBattery() }
         recorder.onTimerWarning = { [weak self] deadline in
             self?.notifier.timerWarning(stopAt: deadline)
         }
@@ -46,8 +64,70 @@ final class AppState: ObservableObject {
 
     /// Called once the app has finished launching.
     func start() {
+        sleepGuard.restoreLidSleep()
         notifier.setUp()
+        backup.start()
         if power.isOnAC { resumeWaitingForPower() }
+
+        settings.$backupEnabled.combineLatest(settings.$backupDirectory)
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.backup.sweep() }
+            .store(in: &watchers)
+        settings.$globalShortcut
+            .receive(on: RunLoop.main)
+            .sink { [weak self] on in self?.setHotKey(on) }
+            .store(in: &watchers)
+    }
+
+    /// Called when the app quits.
+    func shutDown() {
+        sleepGuard.end()
+    }
+
+    private func setHotKey(_ on: Bool) {
+        hotKey?.unregister()
+        hotKey = on ? HotKey { [weak self] in self?.recorder.toggle() } : nil
+    }
+
+    // MARK: While recording: sleep, lid and battery
+
+    private func recordingStarted() {
+        sleepGuard.begin(preventLidSleep: settings.preventLidSleep)
+        batteryWarned = false
+        lidWasClosed = SleepGuard.isLidClosed()
+        recordingMonitor = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkLid()
+                self?.power.refresh()
+            }
+        }
+        checkBattery()
+    }
+
+    private func recordingEnded() {
+        recordingMonitor?.invalidate()
+        recordingMonitor = nil
+        sleepGuard.end()
+    }
+
+    private func checkLid() {
+        let closed = SleepGuard.isLidClosed()
+        defer { lidWasClosed = closed }
+        guard recorder.isRecording, closed, !lidWasClosed, recorder.useMicrophone else { return }
+        notifier.lidClosed()
+    }
+
+    /// On battery: warn once at the warning level, stop and save at the stop level.
+    private func checkBattery() {
+        guard recorder.state == .recording, !power.isOnAC, let percent = power.batteryPercent else { return }
+        if percent <= settings.batteryStopPercent {
+            notifier.batteryStopped(percent: percent)
+            Task { await recorder.stop() }
+        } else if percent <= settings.batteryWarnPercent, !batteryWarned {
+            batteryWarned = true
+            notifier.batteryLow(percent: percent, stopAt: settings.batteryStopPercent)
+        }
     }
 
     // MARK: Import
@@ -68,7 +148,7 @@ final class AppState: ObservableObject {
         item.status = .recorded
         do {
             try AppPaths.ensure(item.folder)
-            activity[id] = "ファイルを読み込んでいます"
+            activity[id] = L("ファイルを読み込んでいます")
             library.upsert(item)
             selectedID = id
             item.duration = try await AudioImporter.convert(url, to: item.folder.appendingPathComponent(AudioSource.file.fileName))
@@ -78,7 +158,7 @@ final class AppState: ObservableObject {
         } catch {
             activity[id] = nil
             library.update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
-            notifier.failed("ファイルを読み込めませんでした", "\(url.lastPathComponent): \(error.localizedDescription)")
+            notifier.failed(L("ファイルを読み込めませんでした"), "\(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
@@ -88,7 +168,7 @@ final class AppState: ObservableObject {
         guard !transcribeQueue.contains(id) else { return }
         transcribeQueue.append(id)
         library.update(id) { $0.status = .transcribing; $0.errorMessage = nil }
-        activity[id] = "文字起こし待ち"
+        activity[id] = L("文字起こし待ち")
         Task { await drainTranscriptions() }
     }
 
@@ -127,10 +207,11 @@ final class AppState: ObservableObject {
             library.update(id) { $0.status = .transcribed }
             activity[id] = nil
             if let done = library.item(id) { notifier.transcribed(done) }
+            backup.backup(id)
         } catch {
             library.update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
             activity[id] = nil
-            notifier.failed("文字起こしに失敗しました", "\(item.displayTitle): \(error.localizedDescription)")
+            notifier.failed(L("文字起こしに失敗しました"), "\(item.displayTitle): \(error.localizedDescription)")
         }
     }
 
@@ -148,11 +229,11 @@ final class AppState: ObservableObject {
         guard let item = library.item(id), let transcript = loadTranscript(item) else { return }
         let chain = settings.chain(for: engine)
         guard !chain.isEmpty else {
-            library.update(id) { $0.errorMessage = "推論エンジンが登録されていません。設定で追加してください。" }
+            library.update(id) { $0.errorMessage = L("推論エンジンが登録されていません。設定で追加してください。") }
             return
         }
         guard let folder = settings.minutesFolder else {
-            library.update(id) { $0.errorMessage = "議事録の保存先が未設定です。設定で選んでください。" }
+            library.update(id) { $0.errorMessage = L("議事録の保存先が未設定です。設定で選んでください。") }
             return
         }
         let onBattery = !power.isOnAC && !force
@@ -166,7 +247,7 @@ final class AppState: ObservableObject {
             var failures: [String] = []
             for config in runnable {
                 let provider = Providers.make(config)
-                activity[id] = "\(config.name) に接続中"
+                activity[id] = L("\(config.name) に接続中")
                 guard await provider.isAvailable() else {
                     failures.append(LLMError.unreachable(config.name).localizedDescription)
                     continue
@@ -202,7 +283,7 @@ final class AppState: ObservableObject {
                 if let queued = library.item(id) { notifier.queuedForPower(queued) }
             } else {
                 library.update(id) { $0.status = .transcribed; $0.errorMessage = failures.joined(separator: "\n") }
-                notifier.failed("要約できませんでした", failures.last ?? item.displayTitle)
+                notifier.failed(L("要約できませんでした"), failures.last ?? item.displayTitle)
             }
         }
     }

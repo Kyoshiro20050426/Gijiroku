@@ -97,11 +97,11 @@ private struct TimerStatusRow: View {
 
     private var label: String {
         if let remaining = recorder.remaining {
-            return "残り \(Fmt.clock(remaining))"
+            return L("残り \(Fmt.clock(remaining))")
         }
         switch recorder.timerSetting {
-        case .after(let d): return "開始から \(Fmt.minutes(d))"
-        case .at(let date): return "\(date.formatted(date: .omitted, time: .shortened)) に停止"
+        case .after(let d): return L("開始から \(Fmt.minutes(d))")
+        case .at(let date): return L("\(date.formatted(date: .omitted, time: .shortened)) に停止")
         case nil: return ""
         }
     }

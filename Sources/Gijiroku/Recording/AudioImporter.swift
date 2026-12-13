@@ -7,8 +7,8 @@ enum ImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noAudio: "このファイルには音声トラックがありません。"
-        case .failed(let message): "ファイルを読み込めませんでした: \(message)"
+        case .noAudio: L("このファイルには音声トラックがありません。")
+        case .failed(let message): L("ファイルを読み込めませんでした: \(message)")
         }
     }
 }

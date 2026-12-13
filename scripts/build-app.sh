@@ -11,6 +11,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/worker"
 cp "$BIN" "$APP/Contents/MacOS/Gijiroku"
 cp scripts/Info.plist "$APP/Contents/Info.plist"
+# Japanese is the source language (the keys); en.lproj has the English translations.
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
 
 # The Python worker is shipped as source; uv builds its environment on first use
 # (in ~/Library/Application Support/Gijiroku/worker-venv, never inside the bundle).
