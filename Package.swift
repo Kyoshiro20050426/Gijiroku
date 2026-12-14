@@ -14,5 +14,10 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
             ]
         ),
+        .testTarget(
+            name: "GijirokuTests",
+            dependencies: ["Gijiroku"],
+            path: "Tests/GijirokuTests"
+        ),
     ]
 )

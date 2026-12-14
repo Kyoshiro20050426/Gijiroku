@@ -45,6 +45,16 @@ open dist/Gijiroku.app
 
 ad-hoc 署名のため、ビルドし直すとマイクや画面収録の許可を求められ直すことがあります。
 
+### テスト
+
+```bash
+swift test                                  # アプリ
+(cd worker && uv run pytest)                # 文字起こしワーカー
+python3 scripts/check-strings.py            # 英訳の抜け
+```
+
+プルリクエストと main へのプッシュでは、GitHub Actions が同じものを実行します（`.github/workflows/ci.yml`）。
+
 ## はじめに
 
 初回起動時のガイドで次を設定します（あとからメニューの「はじめにのガイド…」でも開けます）。

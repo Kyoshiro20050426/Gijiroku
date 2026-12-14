@@ -45,6 +45,16 @@ open dist/Gijiroku.app
 
 The build is ad-hoc signed, so macOS may ask for the microphone and screen recording permissions again after each rebuild.
 
+### Tests
+
+```bash
+swift test                                  # app
+(cd worker && uv run pytest)                # transcription worker
+python3 scripts/check-strings.py            # missing English translations
+```
+
+GitHub Actions runs the same checks on pull requests and pushes to main (`.github/workflows/ci.yml`).
+
 ## Getting started
 
 The guide that opens on first launch walks you through these (reopen it any time with “Getting Started…” in the app menu):
