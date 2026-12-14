@@ -9,6 +9,7 @@ struct MainView: View {
     @ObservedObject var templates: TemplateStore
     @ObservedObject var power: PowerMonitor
     var openSettings: () -> Void
+    var openPanel: () -> Void
     @State private var dropTargeted = false
 
     private var accent: Color { Palette.accent(recording: recorder.isRecording) }
@@ -47,9 +48,17 @@ struct MainView: View {
             HStack {
                 Text("録音一覧").font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Button(action: chooseFiles) { Image(systemName: "plus") }
-                    .buttonStyle(SquareButtonStyle(compact: true))
-                    .help("音声・動画ファイルを追加")
+                Menu {
+                    Button("新たな録音を作成", systemImage: "mic", action: openPanel)
+                    Button("既存ファイルから作成", systemImage: "doc", action: chooseFiles)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(SquareButtonStyle(compact: true))
+                .fixedSize()
+                .help("録音を追加")
                 Button(action: openSettings) { Image(systemName: "gearshape") }
                     .buttonStyle(SquareButtonStyle(compact: true))
                     .help("設定")

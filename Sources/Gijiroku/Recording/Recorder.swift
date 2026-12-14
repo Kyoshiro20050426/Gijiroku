@@ -63,6 +63,12 @@ final class Recorder: ObservableObject {
         }
     }
 
+    /// Put the counter back to 00:00 once a recording has ended.
+    func resetElapsed() {
+        guard state == .idle else { return }
+        elapsed = 0
+    }
+
     func start() async {
         guard state == .idle else { return }
         let sources = selectedSources

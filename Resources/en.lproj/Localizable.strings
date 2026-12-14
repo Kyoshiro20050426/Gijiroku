@@ -259,7 +259,6 @@
 "電源待ち: 電源につなぐと自動で要約を始めます。" = "Waiting for power: the summary starts automatically when you connect power.";
 "電源待ちの列に入れました" = "Queued until power is connected";
 "音声を読み込んでいます" = "Loading audio";
-"音声・動画ファイルを追加" = "Add audio or video files";
 "順に試します: %@" = "Tries in order: %@";
 "（ローカル）" = " (local)";
 "＋ 追加" = "+ Add";
@@ -270,3 +269,7 @@
 "確認が出ないときは、システム設定 > 通知 で Gijiroku をオンにしてください。" = "If no prompt appears, turn on Gijiroku in System Settings > Notifications.";
 "コンテキスト長" = "Context length";
 "この長さでモデルを読み込み、入りきらない書き起こしは分割します" = "The model is loaded with this context; longer transcripts are split";
+"録音を追加" = "Add a recording";
+"新たな録音を作成" = "New recording";
+"既存ファイルから作成" = "From an existing file";
+"カウンターをリセット" = "Reset the counter";
