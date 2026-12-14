@@ -173,7 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 settings: state.settings,
                 templates: state.templates,
                 power: state.power,
-                openSettings: { [weak self] in self?.showSettings() }
+                openSettings: { [weak self] in self?.showSettings() },
+                openPanel: { [weak self] in self?.showPanel() }
             )
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),

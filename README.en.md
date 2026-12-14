@@ -45,6 +45,8 @@ open dist/Gijiroku.app
 
 The build is ad-hoc signed, so macOS may ask for the microphone and screen recording permissions again after each rebuild.
 
+The icon artwork is in `art/` (green normally, red while recording). After changing it, run `swift scripts/make-icons.swift` to regenerate the icons in `Resources/`.
+
 ### Tests
 
 ```bash

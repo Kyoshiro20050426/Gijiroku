@@ -9,6 +9,8 @@
 		<string>ja</string>
 		<string>en</string>
 	</array>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>Gijiroku</string>
 	<key>CFBundleIdentifier</key>

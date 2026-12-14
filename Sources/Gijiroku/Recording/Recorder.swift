@@ -63,6 +63,12 @@ final class Recorder: ObservableObject {
         }
     }
 
+    /// Put the counter back to 00:00 once a recording has ended.
+    func resetElapsed() {
+        guard state == .idle else { return }
+        elapsed = 0
+    }
+
     func start() async {
         guard state == .idle else { return }
         let sources = selectedSources
@@ -208,5 +214,15 @@ final class Recorder: ObservableObject {
 
     private func updateDockBadge() {
         NSApp.dockTile.badgeLabel = isRecording ? "● \(Fmt.clock(elapsed))" : nil
+        if isRecording != showsRecordingIcon {
+            showsRecordingIcon = isRecording
+            // nil puts back the bundle's own (green) icon.
+            NSApp.applicationIconImage = isRecording ? Self.recordingIcon : nil
+        }
     }
+
+    private var showsRecordingIcon = false
+    private static let recordingIcon: NSImage? = Bundle.main
+        .url(forResource: "AppIcon-Recording", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
 }

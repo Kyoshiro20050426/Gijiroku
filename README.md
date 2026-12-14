@@ -45,6 +45,8 @@ open dist/Gijiroku.app
 
 ad-hoc 署名のため、ビルドし直すとマイクや画面収録の許可を求められ直すことがあります。
 
+アイコンの元画像は `art/` にあります（通常時は緑、録音中は赤）。差し替えたときは `swift scripts/make-icons.swift` で `Resources/` のアイコンを作り直してください。
+
 ### テスト
 
 ```bash

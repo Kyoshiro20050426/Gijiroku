@@ -31,6 +31,18 @@ struct ControlPanelView: View {
                     .minimumScaleFactor(0.6)
                     .layoutPriority(1)
 
+                if recorder.state == .idle && recorder.elapsed > 0 {
+                    Button(action: recorder.resetElapsed) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Palette.secondaryText)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("カウンターをリセット")
+                }
+
                 Spacer(minLength: 0)
 
                 Button { showTimer.toggle() } label: {
