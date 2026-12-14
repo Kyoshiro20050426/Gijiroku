@@ -24,8 +24,12 @@ struct ControlPanelView: View {
                 .keyboardShortcut(.space, modifiers: [])
 
                 Text(Fmt.clock(recorder.elapsed))
-                    .font(.system(size: 22, weight: .medium, design: .monospaced))
+                    .font(.system(size: 22, weight: .medium).monospacedDigit())
                     .foregroundStyle(recorder.isRecording ? Palette.text : Palette.secondaryText)
+                    // Past an hour the clock gets longer; keep it on one line and shrink it if needed.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .layoutPriority(1)
 
                 Spacer(minLength: 0)
 
