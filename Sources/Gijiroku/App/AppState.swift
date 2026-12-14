@@ -65,7 +65,7 @@ final class AppState: ObservableObject {
     /// Called once the app has finished launching.
     func start() {
         sleepGuard.restoreLidSleep()
-        notifier.setUp()
+        notifier.setUp(askPermission: settings.onboardingDone)
         backup.start()
         if power.isOnAC { resumeWaitingForPower() }
 

@@ -61,7 +61,8 @@ struct ProviderConfig: Codable, Identifiable, Hashable {
             switch self {
             case .openAI, .gemini, .anthropic: 120_000
             case .openAICompatible: 32_000
-            case .ollama, .lmStudio: 16_000
+            case .ollama: 32_768
+            case .lmStudio: 16_000
             }
         }
     }
@@ -75,7 +76,19 @@ struct ProviderConfig: Codable, Identifiable, Hashable {
     /// Runs on this Mac: summarising with it waits for AC power.
     var isLocal = false
     /// Input budget used to decide when to split the transcript.
+    /// For Ollama this is the context length the model is loaded with (`num_ctx`).
     var maxInputTokens = 32_000
+
+    /// How many transcript characters go into one request.
+    var inputCharBudget: Int {
+        if kind == .ollama {
+            // The context also has to hold the prompt, the model's thinking and the minutes.
+            // A timestamped Japanese transcript measured about 0.63 tokens per character on Gemma.
+            return max(2_000, Int(Double(maxInputTokens - 12_000) / 0.65))
+        }
+        // Japanese is roughly one token per character; keep half the budget for the prompt and the answer.
+        return max(2_000, maxInputTokens / 2)
+    }
 
     static func preset(_ kind: Kind) -> ProviderConfig {
         var c = ProviderConfig()
@@ -140,7 +153,11 @@ final class AppSettings: ObservableObject {
 
     init() {
         if let data = defaults.data(forKey: "providers"),
-           let decoded = try? JSONDecoder().decode([ProviderConfig].self, from: data) {
+           var decoded = try? JSONDecoder().decode([ProviderConfig].self, from: data) {
+            // Ollama entries saved with the old default (16,000) get the new context length.
+            for i in decoded.indices where decoded[i].kind == .ollama && decoded[i].maxInputTokens == 16_000 {
+                decoded[i].maxInputTokens = ProviderConfig.Kind.ollama.defaultMaxInputTokens
+            }
             providers = decoded
         } else {
             providers = []

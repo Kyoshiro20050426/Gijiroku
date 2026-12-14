@@ -17,7 +17,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
     }
 
-    func setUp() {
+    /// `askPermission` is false during the first-run guide: asking at launch would use up
+    /// the one prompt before the user reaches the guide's "allow" button.
+    func setUp(askPermission: Bool) {
         guard let center else { return }
         center.delegate = self
         let extend = UNNotificationAction(identifier: Action.extend10.rawValue, title: L("10分延長"))
@@ -25,7 +27,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.timerCategory, actions: [extend, stop], intentIdentifiers: []),
         ])
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        if askPermission { center.requestAuthorization(options: [.alert, .sound]) { _, _ in } }
     }
 
     func timerWarning(stopAt: Date) {

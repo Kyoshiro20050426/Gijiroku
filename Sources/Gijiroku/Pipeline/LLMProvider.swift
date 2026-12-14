@@ -32,7 +32,9 @@ enum Providers {
         switch config.kind {
         case .anthropic:
             return AnthropicProvider(config: config, apiKey: key)
-        case .openAI, .gemini, .openAICompatible, .ollama, .lmStudio:
+        case .ollama:
+            return OllamaProvider(config: config)
+        case .openAI, .gemini, .openAICompatible, .lmStudio:
             return OpenAICompatibleProvider(config: config, apiKey: key)
         }
     }
@@ -149,6 +151,60 @@ struct OpenAICompatibleProvider: LLMProvider {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String,
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw LLMError.badResponse }
+        return content
+    }
+}
+
+/// Ollama's own chat API. Unlike its OpenAI-compatible endpoint, it takes the context
+/// length (`num_ctx`); otherwise Ollama loads the model with a small default (4,096 tokens
+/// on a 24 GB Mac) and rejects a long transcript.
+struct OllamaProvider: LLMProvider {
+    let config: ProviderConfig
+
+    /// The base URL is entered as the OpenAI-style one (…/v1); the native API sits at the root.
+    private func url(_ path: String) throws -> URL {
+        var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.hasSuffix("/v1") { base.removeLast(3) }
+        guard !base.isEmpty, let url = URL(string: base + path) else { throw LLMError.notConfigured(L("ベースURL")) }
+        return url
+    }
+
+    func isAvailable() async -> Bool {
+        guard let url = try? url("/api/tags") else { return false }
+        var r = URLRequest(url: url)
+        r.timeoutInterval = 5
+        guard let (_, response) = try? await Providers.session.data(for: r),
+              let http = response as? HTTPURLResponse
+        else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func complete(system: String, user: String) async throws -> String {
+        guard !config.model.isEmpty else { throw LLMError.notConfigured(L("モデル名")) }
+        var r = URLRequest(url: try url("/api/chat"))
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "model": config.model,
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user],
+            ],
+            "stream": false,
+            "options": ["num_ctx": config.maxInputTokens],
+        ]
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await Providers.session.data(for: r)
+        guard let http = response as? HTTPURLResponse else { throw LLMError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMError.http(http.statusCode, String(decoding: data, as: UTF8.self))
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = json["message"] as? [String: Any],
               let content = message["content"] as? String,
               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw LLMError.badResponse }
