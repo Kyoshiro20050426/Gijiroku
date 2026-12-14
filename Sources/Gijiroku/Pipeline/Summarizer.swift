@@ -117,8 +117,7 @@ struct Summarizer {
     /// `structure` is the body of a template file: the headings and how to fill them.
     func summarize(_ transcript: Transcript, structure: String, recordedAt: Date) async throws -> MinutesDraft {
         let text = transcript.timestampedText
-        // Japanese is roughly one token per character; keep half the budget for the prompt and the answer.
-        let budget = max(2_000, provider.config.maxInputTokens / 2)
+        let budget = provider.config.inputCharBudget
         let language = Self.languageName(transcript.language)
 
         var material = text

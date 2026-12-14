@@ -57,7 +57,7 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     from .transcribe import transcribe_track
 
     language = None if args.language == "auto" else args.language
-    passes = [t * g for t, g in zip(tracks, gains)] if separate else [mixed]
+    passes = [audio.apply_gain(t, g) for t, g in zip(tracks, gains)] if separate else [mixed]
     started = time.monotonic()
     segments: list[dict] = []
     detected = language

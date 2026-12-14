@@ -17,6 +17,9 @@ struct OnboardingView: View {
     @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var screenAllowed = CGPreflightScreenCaptureAccess()
     @State private var notificationsAllowed: Bool?
+    @State private var notificationsDenied = false
+    /// macOS shows the notification prompt only once, so after a click the settings button takes over.
+    @State private var notificationsRequested = false
     @State private var uvFound = false
     @State private var preparing = false
     @State private var prepareMessage: String?
@@ -100,7 +103,11 @@ struct OnboardingView: View {
         uvFound = transcriber.isUVInstalled
         UNUserNotificationCenter.current().getNotificationSettings { s in
             let allowed = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
-            Task { @MainActor in notificationsAllowed = allowed }
+            let denied = s.authorizationStatus == .denied
+            Task { @MainActor in
+                notificationsAllowed = allowed
+                notificationsDenied = denied
+            }
         }
     }
 
@@ -170,8 +177,9 @@ struct OnboardingView: View {
                 "通知",
                 detail: "停止タイマー、文字起こし・議事録の完了、バッテリー残量などを知らせます。",
                 granted: notificationsAllowed == true,
-                denied: false
+                denied: notificationsDenied || notificationsRequested
             ) {
+                notificationsRequested = true
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
                     Task { @MainActor in refresh() }
                 }
@@ -179,6 +187,9 @@ struct OnboardingView: View {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                     NSWorkspace.shared.open(url)
                 }
+            }
+            if notificationsAllowed != true, notificationsDenied || notificationsRequested {
+                paragraph("確認が出ないときは、システム設定 > 通知 で Gijiroku をオンにしてください。")
             }
         }
     }

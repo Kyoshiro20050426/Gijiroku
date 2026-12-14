@@ -217,9 +217,7 @@ final class ControlPanel: NSPanel {
         backgroundColor = .black
         standardWindowButton(.zoomButton)?.isEnabled = false
 
-        let hosting = NSHostingView(rootView: rootView.padding(.top, 28))
-        hosting.sizingOptions = [.preferredContentSize]
-        contentView = hosting
+        contentView = FittingHostingView(rootView: AnyView(rootView.padding(.top, 28)))
 
         setFrameAutosaveName("ControlPanel")
         if !setFrameUsingName("ControlPanel") { placeTopLeft() }
@@ -228,11 +226,32 @@ final class ControlPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    /// Grow or shrink to the content's height (e.g. when the timer row appears),
+    /// keeping the top edge where it is.
+    fileprivate func fitHeight(_ height: CGFloat) {
+        let content = contentRect(forFrameRect: frame)
+        guard abs(content.height - height) > 0.5 else { return }
+        var rect = frameRect(forContentRect: NSRect(x: content.minX, y: content.maxY - height, width: content.width, height: height))
+        rect.origin.y = frame.maxY - rect.height
+        setFrame(rect, display: true)
+    }
+
     private func placeTopLeft() {
         guard let screen = NSScreen.main else { return }
         let visible = screen.visibleFrame
         layoutIfNeeded()
         let size = frame.size
         setFrameOrigin(NSPoint(x: visible.minX + 12, y: visible.maxY - size.height - 12))
+    }
+}
+
+/// Hosting view that asks its panel to match the SwiftUI content's height.
+private final class FittingHostingView: NSHostingView<AnyView> {
+    override func layout() {
+        super.layout()
+        let height = fittingSize.height
+        DispatchQueue.main.async { [weak self] in
+            (self?.window as? ControlPanel)?.fitHeight(height)
+        }
     }
 }

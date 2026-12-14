@@ -348,9 +348,10 @@ struct ProviderEditor: View {
                 SecureField(config.kind.needsAPIKey ? "必須" : "不要なら空欄", text: $apiKey).squareField()
             }
             HStack(spacing: 8) {
-                Text("最大入力トークン").font(.system(size: 12)).frame(width: 110, alignment: .leading)
+                Text(config.kind == .ollama ? "コンテキスト長" : "最大入力トークン").font(.system(size: 12)).frame(width: 110, alignment: .leading)
                 TextField("32000", value: $config.maxInputTokens, format: .number).squareField().frame(width: 120)
-                Text("これを超える書き起こしは分割して要約します").font(.system(size: 11)).foregroundStyle(Palette.secondaryText)
+                Text(config.kind == .ollama ? "この長さでモデルを読み込み、入りきらない書き起こしは分割します" : "これを超える書き起こしは分割して要約します")
+                    .font(.system(size: 11)).foregroundStyle(Palette.secondaryText)
             }
             Toggle("このMacで動くモデル（ローカル）", isOn: $config.isLocal)
                 .toggleStyle(SquareToggleStyle())

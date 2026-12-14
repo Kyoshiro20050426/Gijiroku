@@ -8,7 +8,10 @@ import numpy as np
 import soundfile as sf
 
 SAMPLE_RATE = 16_000
-_TRACK_PEAK = 0.7
+# Each track is brought to this speech level (RMS of its louder 100 ms frames).
+_TARGET_LEVEL = 10 ** (-20 / 20)
+_MAX_GAIN = 10 ** (30 / 20)
+_SILENT_LEVEL = 10 ** (-60 / 20)
 
 
 def load_mono_16k(path: Path) -> np.ndarray:
@@ -24,10 +27,30 @@ def load_mono_16k(path: Path) -> np.ndarray:
     return mono
 
 
+def speech_level(track: np.ndarray) -> float:
+    """RMS of the track's louder 100 ms frames (95th percentile).
+
+    Unlike the peak, this ignores rare clicks and bumps: a single sample far above
+    full scale would otherwise turn a whole lecture down to near-silence.
+    """
+    frame = SAMPLE_RATE // 10
+    n = len(track) // frame
+    if n == 0:
+        return 0.0
+    rms = np.sqrt(np.mean(track[: n * frame].reshape(n, frame) ** 2, axis=1))
+    rms = rms[rms > 0]
+    return float(np.percentile(rms, 95)) if len(rms) else 0.0
+
+
 def gain_for(track: np.ndarray) -> float:
-    """Gain that brings the track's peak to a common level (1.0 for near-silence)."""
-    peak = float(np.max(np.abs(track))) if len(track) else 0.0
-    return 1.0 if peak < 1e-4 else _TRACK_PEAK / peak
+    """Gain that brings the track's speech to a common level (1.0 for near-silence)."""
+    level = speech_level(track)
+    return 1.0 if level < _SILENT_LEVEL else min(_TARGET_LEVEL / level, _MAX_GAIN)
+
+
+def apply_gain(track: np.ndarray, gain: float) -> np.ndarray:
+    """Scale a track and clip what is left above full scale (rare spikes)."""
+    return np.clip(track * gain, -1.0, 1.0).astype(np.float32)
 
 
 def mix(tracks: list[np.ndarray], gains: list[float] | None = None) -> np.ndarray:
@@ -44,8 +67,5 @@ def mix(tracks: list[np.ndarray], gains: list[float] | None = None) -> np.ndarra
     length = max(len(t) for t, _ in pairs)
     out = np.zeros(length, dtype=np.float32)
     for t, g in pairs:
-        out[: len(t)] += t * g
-    peak = float(np.max(np.abs(out)))
-    if peak > 0.99:
-        out *= 0.99 / peak
-    return out
+        out[: len(t)] += apply_gain(t, g)
+    return np.clip(out, -1.0, 1.0)
