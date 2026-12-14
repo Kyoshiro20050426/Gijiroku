@@ -256,7 +256,14 @@ final class AppState: ObservableObject {
                     let summarizer = Summarizer(provider: provider) { message in
                         Task { @MainActor in self.activity[id] = "\(config.name): \(message)" }
                     }
-                    let draft = try await summarizer.summarize(transcript, structure: structure, recordedAt: item.createdAt)
+                    let draft: MinutesDraft
+                    do {
+                        draft = try await summarizer.summarize(transcript, structure: structure, recordedAt: item.createdAt)
+                    } catch {
+                        await provider.release()
+                        throw error
+                    }
+                    await provider.release()
                     let engineName = "\(config.name) (\(config.model))"
                     let url = try MinutesWriter.write(draft, item: item, engine: engineName, to: folder)
                     library.update(id) {

@@ -24,6 +24,12 @@ protocol LLMProvider {
     /// Quick reachability check (a few seconds at most).
     func isAvailable() async -> Bool
     func complete(system: String, user: String) async throws -> String
+    /// Free what the provider holds once a job is done (e.g. a local model in memory).
+    func release() async
+}
+
+extension LLMProvider {
+    func release() async {}
 }
 
 enum Providers {
@@ -181,6 +187,18 @@ struct OllamaProvider: LLMProvider {
               let http = response as? HTTPURLResponse
         else { return false }
         return (200..<300).contains(http.statusCode)
+    }
+
+    /// Ollama keeps a model loaded after a request (5 minutes by default, or longer if set).
+    /// A request with `keep_alive: 0` and no prompt unloads it now and frees its memory.
+    func release() async {
+        guard !config.model.isEmpty, let url = try? url("/api/generate") else { return }
+        var r = URLRequest(url: url)
+        r.httpMethod = "POST"
+        r.timeoutInterval = 10
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: ["model": config.model, "keep_alive": 0] as [String: Any])
+        _ = try? await Providers.session.data(for: r)
     }
 
     func complete(system: String, user: String) async throws -> String {
