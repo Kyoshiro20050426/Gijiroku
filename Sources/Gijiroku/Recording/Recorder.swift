@@ -21,6 +21,8 @@ final class Recorder: ObservableObject {
     /// When the running recording will stop, if a timer is set.
     @Published private(set) var deadline: Date?
     @Published var lastError: String?
+    /// The recording that stopped last, which the panel can continue. Cleared by the counter reset.
+    @Published private(set) var lastFinishedID: String?
 
     var isRecording: Bool { state == .recording || state == .stopping }
     var remaining: TimeInterval? { deadline.map { $0.timeIntervalSinceNow } }
@@ -48,6 +50,10 @@ final class Recorder: ObservableObject {
     private var mic: MicCapture?
     private var system: SystemAudioCapture?
     private var startedAt: Date?
+    /// Length of the recording before this run (0 for a new recording).
+    private var baseDuration: TimeInterval = 0
+    /// True while this run continues an earlier recording into resume-*.caf files.
+    private var isResuming = false
     private var ticker: Timer?
 
     init(library: RecordingLibrary, settings: AppSettings) {
@@ -67,11 +73,28 @@ final class Recorder: ObservableObject {
     func resetElapsed() {
         guard state == .idle else { return }
         elapsed = 0
+        lastFinishedID = nil
+    }
+
+    /// Whether `item` can be continued: recorded here, with its audio still on this Mac.
+    static func canResume(_ item: RecordingItem) -> Bool {
+        !item.sources.isEmpty && !item.sources.contains(.file) && !item.isLocalDataRemoved
+            && [.recorded, .transcribed, .done, .failed].contains(item.status)
     }
 
     func start() async {
+        await begin(resuming: nil)
+    }
+
+    /// Record more onto the end of `item`, with the sources it was recorded with.
+    func resume(_ item: RecordingItem) async {
+        guard Self.canResume(item) else { return }
+        await begin(resuming: item)
+    }
+
+    private func begin(resuming existing: RecordingItem?) async {
         guard state == .idle else { return }
-        let sources = selectedSources
+        let sources = existing?.sources ?? selectedSources
         guard !sources.isEmpty else {
             lastError = L("録音する音源を1つ以上選んでください。")
             return
@@ -80,12 +103,16 @@ final class Recorder: ObservableObject {
         lastError = nil
 
         let now = Date()
-        var item = RecordingItem(
+        var item = existing ?? RecordingItem(
             id: Fmt.idFormatter.string(from: now),
             createdAt: now,
             sources: sources,
             language: settings.defaultLanguage
         )
+        let resuming = existing != nil
+        func trackURL(_ source: AudioSource) -> URL {
+            resuming ? TrackJoiner.partURL(source, in: item.folder) : item.folder.appendingPathComponent(source.fileName)
+        }
         do {
             if sources.contains(.microphone), !(await MicCapture.requestAccess()) {
                 throw CaptureError.microphoneDenied
@@ -94,7 +121,7 @@ final class Recorder: ObservableObject {
             let startHost = TrackWriter.hostNow()
             var newWriters: [TrackWriter] = []
             for source in sources {
-                let writer = try TrackWriter(url: item.folder.appendingPathComponent(source.fileName), startHostSeconds: startHost)
+                let writer = try TrackWriter(url: trackURL(source), startHostSeconds: startHost)
                 newWriters.append(writer)
                 switch source {
                 case .microphone:
@@ -116,17 +143,27 @@ final class Recorder: ObservableObject {
             writers = newWriters
         } catch {
             await tearDownCaptures()
-            try? FileManager.default.removeItem(at: item.folder)
+            writers = []
+            if resuming {
+                for source in sources { try? FileManager.default.removeItem(at: trackURL(source)) }
+            } else {
+                try? FileManager.default.removeItem(at: item.folder)
+            }
             lastError = error.localizedDescription
             state = .idle
             return
         }
 
         item.status = .recording
+        item.errorMessage = nil
+        item.pendingSummary = nil
         library.upsert(item)
         current = item
         startedAt = now
-        elapsed = 0
+        baseDuration = existing?.duration ?? 0
+        isResuming = resuming
+        elapsed = baseDuration
+        lastFinishedID = nil
         switch timerSetting {
         case .after(let d): deadline = now.addingTimeInterval(d)
         case .at(let date): deadline = date
@@ -150,17 +187,44 @@ final class Recorder: ObservableObject {
         for writer in writers { writer.finish(duration: duration) }
         writers = []
 
-        item.duration = duration
+        if isResuming {
+            let failure = await Self.joinParts(item, baseDuration: baseDuration)
+            if let failure {
+                lastError = L("続きの音声をつなげられませんでした: \(failure)")
+            }
+        }
+        item.duration = baseDuration + duration
         item.status = .recorded
         library.upsert(item)
         current = nil
         self.startedAt = nil
+        baseDuration = 0
+        isResuming = false
         deadline = nil
         timerSetting = nil
-        elapsed = duration
+        elapsed = item.duration
+        lastFinishedID = item.id
         state = .idle
         updateDockBadge()
         onFinished?(item)
+    }
+
+    /// Append every resume-*.caf of `item` to its tracks. Returns an error message on failure.
+    static func joinParts(_ item: RecordingItem, baseDuration: TimeInterval) async -> String? {
+        let folder = item.folder
+        let sources = item.sources
+        return await Task.detached(priority: .userInitiated) {
+            for source in sources {
+                let part = TrackJoiner.partURL(source, in: folder)
+                guard FileManager.default.fileExists(atPath: part.path) else { continue }
+                do {
+                    try TrackJoiner.append(part, to: folder.appendingPathComponent(source.fileName), mainDuration: baseDuration)
+                } catch {
+                    return error.localizedDescription
+                }
+            }
+            return nil
+        }.value
     }
 
     // MARK: Stop timer
@@ -194,7 +258,7 @@ final class Recorder: ObservableObject {
 
     private func tick() {
         guard state == .recording, let startedAt else { return }
-        elapsed = Date().timeIntervalSince(startedAt)
+        elapsed = baseDuration + Date().timeIntervalSince(startedAt)
         updateDockBadge()
         guard let deadline else { return }
         if Date() >= deadline {

@@ -20,6 +20,8 @@ final class AppState: ObservableObject {
 
     private var transcribeQueue: [String] = []
     private var transcribing = false
+    /// The transcription running now, so a resumed recording can cancel it.
+    private var currentTranscription: (id: String, task: Task<Void, Never>)?
     private var hotKey: HotKey?
     private var watchers: Set<AnyCancellable> = []
     private var recordingMonitor: Timer?
@@ -66,6 +68,7 @@ final class AppState: ObservableObject {
     func start() {
         sleepGuard.restoreLidSleep()
         notifier.setUp(askPermission: settings.onboardingDone)
+        joinInterruptedResumes()
         backup.start()
         if power.isOnAC { resumeWaitingForPower() }
 
@@ -179,7 +182,51 @@ final class AppState: ObservableObject {
         while !transcribeQueue.isEmpty {
             let id = transcribeQueue.removeFirst()
             guard let item = library.item(id) else { continue }
-            await transcribe(item)
+            let task = Task { await transcribe(item) }
+            currentTranscription = (id, task)
+            await task.value
+            currentTranscription = nil
+        }
+    }
+
+    // MARK: Resume (record more onto the end of a stopped recording)
+
+    func canResume(_ item: RecordingItem) -> Bool {
+        recorder.state == .idle && Recorder.canResume(Self.asStopped(item))
+    }
+
+    /// Right after a stop a recording is already "transcribing"; for resuming it counts as stopped.
+    private static func asStopped(_ item: RecordingItem) -> RecordingItem {
+        var item = item
+        if item.status == .transcribing { item.status = item.hasTranscript ? .transcribed : .recorded }
+        return item
+    }
+
+    /// Continue `id`. Its transcription, queued or running, is dropped and runs again after the stop.
+    func resumeRecording(_ id: String) {
+        guard let found = library.item(id), canResume(found) else { return }
+        let item = Self.asStopped(found)
+        transcribeQueue.removeAll { $0 == id }
+        if currentTranscription?.id == id { currentTranscription?.task.cancel() }
+        activity[id] = nil
+        selectedID = id
+        Task { await recorder.resume(item) }
+    }
+
+    /// A resumed recording cut short by a quit or crash leaves resume-*.caf files: join them on launch.
+    private func joinInterruptedResumes() {
+        for item in library.items where !item.isLocalDataRemoved && !item.sources.contains(.file) {
+            let parts = item.sources.map { TrackJoiner.partURL($0, in: item.folder) }
+            guard let added = parts.compactMap({ TrackJoiner.duration(of: $0) }).max() else { continue }
+            let base = item.duration
+            Task {
+                if let failure = await Recorder.joinParts(item, baseDuration: base) {
+                    notifier.failed(L("続きの音声をつなげられませんでした"), "\(item.displayTitle): \(failure)")
+                    return
+                }
+                library.update(item.id) { $0.duration = base + added }
+                enqueueTranscription(item.id)
+            }
         }
     }
 
@@ -199,8 +246,12 @@ final class AppState: ObservableObject {
                 output: item.transcriptURL,
                 echoCancel: echoCancel
             ) { message in
-                Task { @MainActor in self.activity[id] = message }
+                Task { @MainActor in
+                    // A late message after a resume must not show progress on a recording.
+                    if self.library.item(id)?.status == .transcribing { self.activity[id] = message }
+                }
             }
+            if Task.isCancelled { return }
             if let transcript = loadTranscript(item) {
                 try? transcript.timestampedText.write(to: item.transcriptTextURL, atomically: true, encoding: .utf8)
             }
@@ -209,6 +260,8 @@ final class AppState: ObservableObject {
             if let done = library.item(id) { notifier.transcribed(done) }
             backup.backup(id)
         } catch {
+            // Cancelled because the recording was resumed: it is recording again, nothing failed.
+            if Task.isCancelled { return }
             library.update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
             activity[id] = nil
             notifier.failed(L("文字起こしに失敗しました"), "\(item.displayTitle): \(error.localizedDescription)")

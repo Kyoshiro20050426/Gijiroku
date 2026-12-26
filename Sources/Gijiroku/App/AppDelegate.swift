@@ -157,7 +157,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showPanel() {
         if panel == nil {
-            let view = ControlPanelView(recorder: state.recorder, openMain: { [weak self] in self?.showMain() })
+            let view = ControlPanelView(
+                recorder: state.recorder,
+                openMain: { [weak self] in self?.showMain() },
+                resumeLast: { [weak self] in
+                    guard let state = self?.state, let id = state.recorder.lastFinishedID else { return }
+                    state.resumeRecording(id)
+                }
+            )
             panel = ControlPanel(rootView: view)
         }
         if panel?.isMiniaturized == true { panel?.deminiaturize(nil) }
