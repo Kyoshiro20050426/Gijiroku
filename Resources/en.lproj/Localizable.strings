@@ -273,3 +273,10 @@
 "新たな録音を作成" = "New recording";
 "既存ファイルから作成" = "From an existing file";
 "カウンターをリセット" = "Reset the counter";
+
+/* Resume */
+"続きから録音" = "Continue recording";
+"止めた録音の後ろに続けて録音します" = "Record more onto the end of the recording you stopped";
+"この録音の後ろに続けて録音し、文字起こしをやり直します" = "Record more onto the end of this recording, then transcribe it again";
+"続きの音声をつなげられませんでした" = "Couldn't join the continued audio";
+"続きの音声をつなげられませんでした: %@" = "Couldn't join the continued audio: %@";

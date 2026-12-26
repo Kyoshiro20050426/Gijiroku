@@ -253,6 +253,12 @@ private struct RecordingDetail: View {
                     .buttonStyle(SquareButtonStyle())
             }
             Spacer()
+            if !item.sources.contains(.file) {
+                Button("続きから録音") { app.resumeRecording(item.id) }
+                    .buttonStyle(SquareButtonStyle(compact: true))
+                    .disabled(!app.canResume(item))
+                    .help("この録音の後ろに続けて録音し、文字起こしをやり直します")
+            }
             Button("Finderで表示") { app.revealInFinder(item) }
                 .buttonStyle(SquareButtonStyle(compact: true))
             Button("削除") { confirmDelete = true }

@@ -113,12 +113,18 @@ struct Transcriber {
             if !data.isEmpty { errTail.append(data) }
         }
 
-        let status: Int32 = try await withCheckedThrowingContinuation { cont in
-            process.terminationHandler = { cont.resume(returning: $0.terminationStatus) }
-            do { try process.run() } catch { cont.resume(throwing: error) }
+        // Cancelling the task (a recording resumed while it is transcribed) ends the worker.
+        let status: Int32 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                process.terminationHandler = { cont.resume(returning: $0.terminationStatus) }
+                do { try process.run() } catch { cont.resume(throwing: error) }
+            }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
         }
         stdout.fileHandleForReading.readabilityHandler = nil
         stderr.fileHandleForReading.readabilityHandler = nil
+        try Task.checkCancellation()
 
         guard status == 0 else {
             throw TranscriberError.failed(lines.lastError ?? errTail.text.suffix(400).description)

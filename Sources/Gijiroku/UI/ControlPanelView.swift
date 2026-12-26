@@ -4,6 +4,8 @@ import SwiftUI
 struct ControlPanelView: View {
     @ObservedObject var recorder: Recorder
     var openMain: () -> Void
+    /// Continue the recording that stopped last.
+    var resumeLast: () -> Void
     @State private var showTimer = false
 
     private var accent: Color { Palette.accent(recording: recorder.isRecording) }
@@ -66,6 +68,14 @@ struct ControlPanelView: View {
             }
             .toggleStyle(SquareToggleStyle())
             .disabled(recorder.state != .idle)
+
+            if recorder.state == .idle && recorder.lastFinishedID != nil {
+                Button(action: resumeLast) {
+                    Label("続きから録音", systemImage: "arrow.uturn.forward")
+                }
+                .buttonStyle(SquareButtonStyle(compact: true))
+                .help("止めた録音の後ろに続けて録音します")
+            }
 
             if recorder.timerSetting != nil || recorder.deadline != nil {
                 TimerStatusRow(recorder: recorder)
